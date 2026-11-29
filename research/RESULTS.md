@@ -47,6 +47,8 @@ Same protocol and seeds as the baselines (1000 games per cell, T = 0).
 | SFT, epoch 1 of 1.5, constrained | 0.00 | 58.8 [57.9, 59.7] vs 0.8 / 100.0 | 56.9 [56.0, 57.9] vs 44.8 / 74.2 | 46.2 [45.4, 47.0] vs 55.6 / 31.5 |
 | **SFT final (1.5 epochs), raw** | 0.03 | **60.7** [59.8, 61.6] vs 0.8 / 100.0 | **58.7** [57.8, 59.6] vs 41.7 / 81.9 | **48.9** [48.0, 49.7] vs 54.7 / 37.6 |
 | SFT final (1.5 epochs), constrained | 0.00 | 61.4 [60.5, 62.3] vs 0.7 / 100.0 | 58.7 [57.9, 59.6] vs 41.7 / 82.2 | 48.8 [47.9, 49.6] vs 54.5 / 37.1 |
+| SFT + DAgger (1 round), raw | 0.02 | 61.0 [60.1, 61.9] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.0 / 83.0 | 48.9 [48.1, 49.7] vs 53.6 / 39.2 |
+| SFT + DAgger (1 round), constrained | 0.00 | 61.5 [60.6, 62.6] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.1 / 82.2 | 49.0 [48.2, 49.8] vs 53.3 / 40.3 |
 
 Reading:
 - **SFT alone** (teacher distillation, 333k positions, 1.5 epochs) lifts own score:
@@ -54,6 +56,10 @@ Reading:
   - vs teacher: from 0.7 / 6.3 to **48.9**.
 - **The last half-epoch** added +2.0 vs greedy and +2.8 vs teacher. Validation agreement with the teacher's move rose from 0.60 to 0.67.
 - **The SFT student beats greedy** on every axis: 58.7 vs greedy's 48.5 in greedy self-play (winning 82%), and 48.9 vs greedy's 40.3 against the teacher. It is about 4.5 points short of the teacher itself (53.4).
+- **DAgger** (one round: 66.8k student-visited states labelled by the teacher, mixed with 120k SFT positions, 1 epoch at lr 1e-5):
+  - own score is unchanged within CIs (+0.1 to +0.3);
+  - win rate vs teacher is +1.6 points, and the teacher's score against it is about 1 point lower;
+  - so the student's own state distribution was not a major source of error at this scale.
 - **It writes legal moves essentially always.** Constrained decoding adds nothing, so the remaining gap to the teacher (53.4 vs teacher) is decision quality, not format.
 
 ## Reproduce
