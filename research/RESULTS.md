@@ -39,7 +39,19 @@ Reading:
 - **Masking its output to legal moves only lifts it to 8–15 points**, far below even greedy.
 
 ## Post-trained models
-(filled in as stages finish)
+Same protocol and seeds as the baselines (1000 games per cell, T = 0).
+
+| Agent | illegal % (raw) | vs random: own score [95% CI] vs opp / win % | vs greedy | vs teacher |
+|---|---|---|---|---|
+| SFT, epoch 1 of 1.5, raw | 0.05 | 59.3 [58.3, 60.3] vs 0.8 / 100.0 | 56.7 [55.7, 57.6] vs 44.8 / 73.7 | 46.1 [45.3, 46.9] vs 55.5 / 31.4 |
+| SFT, epoch 1 of 1.5, constrained | 0.00 | 58.8 [57.9, 59.7] vs 0.8 / 100.0 | 56.9 [56.0, 57.9] vs 44.8 / 74.2 | 46.2 [45.4, 47.0] vs 55.6 / 31.5 |
+
+Reading:
+- **SFT alone** (teacher distillation, 333k positions, about 2/3 through training) lifts own score:
+  - vs greedy: from 1.0 (raw base) or 9.2 (constrained base) to **56.7**;
+  - vs teacher: from 0.7 / 6.3 to **46.1**.
+- **The SFT student already beats greedy** on every axis: 56.7 vs greedy's 48.5 in greedy self-play, and 46.1 vs greedy's 40.3 against the teacher.
+- **It writes legal moves essentially always.** Constrained decoding adds nothing, so the remaining gap to the teacher (53.4 vs teacher) is decision quality, not format.
 
 ## Reproduce
 ```shell

@@ -35,7 +35,7 @@ def main():
                 continue
             lo, hi = s["score_a_ci"]
             cells.append(f"{s['score_a']:.1f} [{lo:.1f}, {hi:.1f}] vs {s['score_b']:.1f} / {100 * s['win_a']:.1f}")
-        ill = f"{100 * max(illegal):.1f}" if illegal else "—"
+        ill = f"{100 * max(illegal):.2f}" if illegal else "—"
         print(f"| {agent} | {ill} | " + " | ".join(cells) + " |")
 
 
