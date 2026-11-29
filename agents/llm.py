@@ -44,13 +44,14 @@ def load_model(path: str, device: str = "cuda", dtype=torch.bfloat16):
 class LLMPlayer:
     def __init__(self, model, tok, mode: str = "raw", temperature: float = 0.0, prefix: str = "",
                  max_batch: int = 256, max_new_tokens: int = 8, seed: int = 0, name: str = "llm",
-                 max_tokens: int = 65536):
+                 max_tokens: int = 65536, legal_list: bool = False):
         assert mode in ("raw", "constrained")
         self.model, self.tok = model, tok
         self.mode, self.temperature = mode, temperature
         self.prefix_ids = tok(prefix).input_ids if prefix else []
         self.max_batch, self.max_new_tokens, self.max_tokens = max_batch, max_new_tokens, max_tokens
         self.name = name
+        self.legal_list = legal_list
         self.device = next(model.parameters()).device
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         self.comp_ids = [tok(completion_text(a)).input_ids for a in range(N_ACTIONS)]
@@ -66,7 +67,8 @@ class LLMPlayer:
 
     # ------------------------------------------------------------------ public API
     def prompt_ids(self, turn) -> list[int]:
-        return self.prefix_ids + self.tok(render_prompt(turn["observation"], turn["current_player"])).input_ids
+        legal = turn["legal_action_ids"] if self.legal_list else None
+        return self.prefix_ids + self.tok(render_prompt(turn["observation"], turn["current_player"], legal)).input_ids
 
     def act_batch(self, turns) -> list[tuple[int | None, str]]:
         return [(d.action, d.text) for d in self.decide(turns)]

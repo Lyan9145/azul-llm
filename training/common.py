@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-from azul_env.text import completion_text
+from azul_env.text import completion_text, with_legal
 
 
 def read_jsonl_gz(path: str):
@@ -41,11 +41,13 @@ class CompletionTable:
         return self.ids[action]
 
 
-def tokenize_records(records: list[dict], tok, table: CompletionTable, batch: int = 4096) -> list[MoveExample]:
+def tokenize_records(records: list[dict], tok, table: CompletionTable, batch: int = 4096,
+                     legal_list: bool = False) -> list[MoveExample]:
     out = []
     for i in range(0, len(records), batch):
         chunk = records[i:i + batch]
-        ids = tok([r["prompt"] for r in chunk]).input_ids
+        texts = [with_legal(r["prompt"], r["legal"]) if legal_list else r["prompt"] for r in chunk]
+        ids = tok(texts).input_ids
         for r, p in zip(chunk, ids):
             top = r.get("top")
             best = [a for v, a in top if v >= top[0][0] - 1e-6] if top else None
@@ -53,12 +55,14 @@ def tokenize_records(records: list[dict], tok, table: CompletionTable, batch: in
     return out
 
 
-def load_examples(path: str, tok, table: CompletionTable, cache: bool = True) -> list[MoveExample]:
-    """Load + tokenise a gzip JSONL of {prompt, action, legal}; caches a .pt next to the file."""
-    cache_path = path + ".tok.pt"
+def load_examples(path: str, tok, table: CompletionTable, cache: bool = True,
+                  legal_list: bool = False) -> list[MoveExample]:
+    """Load + tokenise a gzip JSONL of {prompt, action, legal}; caches a .pt next to the file.
+    legal_list=True appends the legal-move block to every prompt (prompt-format ablation)."""
+    cache_path = path + (".legal" if legal_list else "") + ".tok.pt"
     if cache and os.path.exists(cache_path) and os.path.getmtime(cache_path) > os.path.getmtime(path):
         return torch.load(cache_path, weights_only=False)
-    examples = tokenize_records(list(read_jsonl_gz(path)), tok, table)
+    examples = tokenize_records(list(read_jsonl_gz(path)), tok, table, legal_list=legal_list)
     if cache:
         torch.save(examples, cache_path)
     return examples

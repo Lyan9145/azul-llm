@@ -72,6 +72,7 @@ def main():
     ap.add_argument("--n_decode", type=int, default=1000)
     ap.add_argument("--save_epochs", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
     args = ap.parse_args()
 
     apply_fast_kernels()
@@ -86,14 +87,14 @@ def main():
     train = []
     for spec in args.train:  # "path" or "path:max_examples" (random subsample of that file)
         path, _, n = spec.partition(":")
-        exs = load_examples(os.path.expanduser(path), tok, table)
+        exs = load_examples(os.path.expanduser(path), tok, table, legal_list=args.legal_list)
         if n:
             exs = random.Random(args.seed).sample(exs, min(int(n), len(exs)))
         print(f"  {path}: {len(exs)} examples", flush=True)
         train += exs
     if args.max_train:
         train = random.Random(args.seed).sample(train, args.max_train)
-    val = load_examples(args.val, tok, table)
+    val = load_examples(args.val, tok, table, legal_list=args.legal_list)
     print(f"train {len(train)} val {len(val)} examples, tokenised in {time.time() - t0:.0f}s", flush=True)
 
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32).to(device)

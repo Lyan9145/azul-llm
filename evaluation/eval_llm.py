@@ -24,6 +24,7 @@ def main() -> None:
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--max_batch", type=int, default=256)
+    ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -39,12 +40,12 @@ def main() -> None:
     seeds = parse_seeds(args.seeds)
     for mode in args.modes.split(","):
         player = LLMPlayer(model, tok, mode=mode, temperature=args.temperature, prefix=prefix,
-                           max_batch=args.max_batch, name=name)
+                           max_batch=args.max_batch, name=name, legal_list=args.legal_list)
         for opp in args.opponents.split(";"):
             t = time.time()
             recs = play_match(player, opp, seeds, pool=pool, log_raw=(mode == "raw"))
             s = summarize(recs)
-            tag = f"{name}[{mode},{args.prefix},T={args.temperature}]"
+            tag = f"{name}[{mode},{args.prefix}{'+legal' if args.legal_list else ''},T={args.temperature}]"
             s.update(a=tag, b=opp, seconds=time.time() - t, model=args.model, mode=mode,
                      prefix=args.prefix, temperature=args.temperature, seeds=args.seeds)
             print(fmt(tag, opp, s), f" {s['seconds']:.0f}s", flush=True)

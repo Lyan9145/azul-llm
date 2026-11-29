@@ -68,8 +68,25 @@ def _board_lines(board: Mapping[str, Any], name: str) -> list[str]:
     return lines
 
 
-def render_prompt(observation: Mapping[str, Any], seat: int) -> str:
-    """Board description for `seat`, ending with 'Move:' (the completion is ' <move>\\n')."""
+def render_legal(legal_action_ids) -> str:
+    """Compact legal-move block: one line per (source, colour) with its legal destinations,
+    e.g. 'F1 blue: 1 3 floor'. Destinations depend only on the colour, so it stays short."""
+    groups: dict[tuple[int, int], list[str]] = {}
+    for a in sorted(legal_action_ids):
+        groups.setdefault((a // 30, (a % 30) // 6), []).append(TARGET_NAMES[a % 6])
+    lines = [f"{SOURCE_NAMES[s]} {COLOR_NAMES[c]}: {' '.join(t)}" for (s, c), t in groups.items()]
+    return "\n".join(["Legal moves:"] + lines)
+
+
+def with_legal(prompt: str, legal_action_ids) -> str:
+    """Insert the legal-move block before the trailing 'Move:' of a rendered prompt."""
+    assert prompt.endswith(MOVE_PROMPT)
+    return prompt[: -len(MOVE_PROMPT)] + render_legal(legal_action_ids) + "\n" + MOVE_PROMPT
+
+
+def render_prompt(observation: Mapping[str, Any], seat: int, legal_action_ids=None) -> str:
+    """Board description for `seat`, ending with 'Move:' (the completion is ' <move>\\n').
+    With `legal_action_ids`, a legal-move block (`render_legal`) is inserted before 'Move:'."""
     marker = observation["first_player_marker"]
     out = [HEADER, f"Round {observation['round_number']}. You are to move.", "Factories:"]
     for index, factory in enumerate(observation["factories"]):
@@ -81,6 +98,8 @@ def render_prompt(observation: Mapping[str, Any], seat: int) -> str:
     boards = observation["boards"]
     out += _board_lines(boards[seat], "You")
     out += _board_lines(boards[1 - seat], "Opponent")
+    if legal_action_ids is not None:
+        out.append(render_legal(legal_action_ids))
     out.append(MOVE_PROMPT)
     return "\n".join(out)
 

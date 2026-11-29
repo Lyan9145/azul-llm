@@ -49,6 +49,7 @@ def main():
     ap.add_argument("--temperatures", default="0,1.0")
     ap.add_argument("--teacher", default="teacher")
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     pool = get_context("fork").Pool(args.workers)
@@ -62,7 +63,7 @@ def main():
     t0 = time.time()
     all_recs, seed = [], args.seed0
     for temp in temps:
-        player = LLMPlayer(model, tok, mode="raw", temperature=temp, seed=seed)
+        player = LLMPlayer(model, tok, mode="raw", temperature=temp, seed=seed, legal_list=args.legal_list)
         for opp, frac in opps:
             n = max(1, int(round(args.games * frac / len(temps))))
             seeds = list(range(seed, seed + n))

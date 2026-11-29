@@ -168,6 +168,7 @@ def main():
                     help="generate the next batch in a thread while training (one update stale)")
     ap.add_argument("--old_lp", default=None, choices=["trainer", "sampler"],
                     help="log-probs used as PPO 'old' policy (default: trainer if sync, sampler if async)")
+    ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
     args = ap.parse_args()
     if args.old_lp is None:
         args.old_lp = "sampler" if args.async_rollouts else "trainer"
@@ -224,14 +225,15 @@ def main():
 
     def do_rollout(it, specs):
         t = time.time()
-        player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512)
+        player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512,
+                           legal_list=args.legal_list)
         games, decisions = rollout(player, specs, pool)
         return games, decisions, time.time() - t
 
     best = {"value": float("-inf")}
 
     def run_eval(it):
-        player = LLMPlayer(sampler, tok, mode="raw", temperature=0.0, max_batch=512)
+        player = LLMPlayer(sampler, tok, mode="raw", temperature=0.0, max_batch=512, legal_list=args.legal_list)
         out = {"iter": it}
         for opp in args.eval_opponents.split(";"):
             s = summarize(play_match(player, opp, eval_seeds, pool=pool))
