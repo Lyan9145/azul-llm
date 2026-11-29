@@ -228,6 +228,8 @@ def main():
         games, decisions = rollout(player, specs, pool)
         return games, decisions, time.time() - t
 
+    best = {"value": float("-inf")}
+
     def run_eval(it):
         player = LLMPlayer(sampler, tok, mode="raw", temperature=0.0, max_batch=512)
         out = {"iter": it}
@@ -237,6 +239,15 @@ def main():
             out[f"eval_{opp}_opp"] = s["score_b"]
             out[f"eval_{opp}_win"] = s["win_a"]
             out[f"eval_{opp}_illegal"] = s["illegal_rate"]
+        # model selection on dev seeds: mean own score over the eval opponents (points priority)
+        value = float(np.mean([out[f"eval_{o}_score"] for o in args.eval_opponents.split(";")]))
+        out["select_value"] = value
+        if it > 0 and value > best["value"]:
+            best["value"] = value
+            out["new_best"] = True
+            save_checkpoint(model, tok, os.path.join(args.out, "best"))
+        elif it == 0:
+            best["value"] = value
         print("EVAL", json.dumps(out), flush=True)
         log.write(json.dumps(out) + "\n"); log.flush()
         return out
