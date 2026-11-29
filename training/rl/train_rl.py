@@ -169,6 +169,8 @@ def main():
     ap.add_argument("--old_lp", default=None, choices=["trainer", "sampler"],
                     help="log-probs used as PPO 'old' policy (default: trainer if sync, sampler if async)")
     ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
+    ap.add_argument("--stop_at", default=None,
+                    help="local time 'YYYY-mm-dd HH:MM': after the iteration running then, eval, save and exit")
     args = ap.parse_args()
     if args.old_lp is None:
         args.old_lp = "sampler" if args.async_rollouts else "trainer"
@@ -204,6 +206,7 @@ def main():
     opps = [(o.split(":")[0], float(o.split(":")[1])) for o in args.opponents.split(",")]
     rng = random.Random(args.seed0)
     eval_seeds = parse_seeds(args.eval_seeds)
+    stop_ts = time.mktime(time.strptime(args.stop_at, "%Y-%m-%d %H:%M")) if args.stop_at else None
 
     def sync_sampler():
         with torch.no_grad():
@@ -357,6 +360,13 @@ def main():
             run_eval(it)
         if it % args.save_every == 0 or it == args.iters:
             save_checkpoint(model, tok, os.path.join(args.out, "last"))
+        if stop_ts is not None and time.time() > stop_ts and it < args.iters:
+            if it % args.eval_every != 0:
+                run_eval(it)
+            if it % args.save_every != 0:
+                save_checkpoint(model, tok, os.path.join(args.out, "last"))
+            print(f"stop_at {args.stop_at} reached after iteration {it}", flush=True)
+            break
         if ready is None and it < args.iters:
             ready = do_rollout(it, make_specs())
     executor.shutdown()
