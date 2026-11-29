@@ -28,6 +28,7 @@ class MoveExample:
     legal: list[int] | None = None
     action: int | None = None
     weight: float = 1.0
+    best: list[int] | None = None  # actions tied with the teacher's best value (from the top-5 list)
 
 
 class CompletionTable:
@@ -46,7 +47,9 @@ def tokenize_records(records: list[dict], tok, table: CompletionTable, batch: in
         chunk = records[i:i + batch]
         ids = tok([r["prompt"] for r in chunk]).input_ids
         for r, p in zip(chunk, ids):
-            out.append(MoveExample(p, table[r["action"]], r.get("legal"), r["action"], r.get("weight", 1.0)))
+            top = r.get("top")
+            best = [a for v, a in top if v >= top[0][0] - 1e-6] if top else None
+            out.append(MoveExample(p, table[r["action"]], r.get("legal"), r["action"], r.get("weight", 1.0), best))
     return out
 
 

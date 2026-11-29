@@ -67,7 +67,8 @@ def rollout(player, specs_by_group, pool, max_batch=512):
             for g, p, lg, d in zip(llm_g, prompts, legal, player.decide_ids(prompts, legal)):
                 bad = d.action is None or d.action not in lg
                 decisions.append({"game": g, "round": turns[g]["observation"]["round_number"],
-                                  "prompt_ids": p, "tokens": d.tokens, "illegal": bad})
+                                  "prompt_ids": p, "tokens": d.tokens, "illegal": bad,
+                                  "behav_lp": d.logprob})
                 chosen[g] = fallback[g].choice(lg) if bad else d.action
         if res is not None:
             for g, a in zip(opp_g, res.get()):
@@ -162,7 +163,14 @@ def main():
     ap.add_argument("--save_every", type=int, default=20)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=3_000_000)
+    ap.add_argument("--sampler_device", default="cuda:0", help="device for rollout sampler + reference model")
+    ap.add_argument("--async_rollouts", action="store_true",
+                    help="generate the next batch in a thread while training (one update stale)")
+    ap.add_argument("--old_lp", default=None, choices=["trainer", "sampler"],
+                    help="log-probs used as PPO 'old' policy (default: trainer if sync, sampler if async)")
     args = ap.parse_args()
+    if args.old_lp is None:
+        args.old_lp = "sampler" if args.async_rollouts else "trainer"
     os.makedirs(args.out, exist_ok=True)
     pool = get_context("fork").Pool(args.workers)
 
@@ -182,10 +190,11 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32).to(device)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.config.use_cache = False
-    sampler = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16).to(device).eval()
+    sdev = args.sampler_device
+    sampler = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16).to(sdev).eval()
     ref = None
     if args.kl > 0:
-        ref = AutoModelForCausalLM.from_pretrained(args.ref or args.model, dtype=torch.bfloat16).to(device).eval()
+        ref = AutoModelForCausalLM.from_pretrained(args.ref or args.model, dtype=torch.bfloat16).to(sdev).eval()
     opt = torch.optim.AdamW(trainable_param_groups(model, False, 0.0), lr=args.lr, betas=(0.9, 0.99),
                             eps=1e-8, fused=True)
     log = open(os.path.join(args.out, "log.jsonl"), "a")
@@ -196,7 +205,28 @@ def main():
     def sync_sampler():
         with torch.no_grad():
             for ps, pt in zip(sampler.parameters(), model.parameters()):
-                ps.copy_(pt)
+                ps.copy_(pt, non_blocking=True)
+        torch.cuda.synchronize()
+
+    def make_specs():
+        nonlocal seed
+        specs = []
+        for _ in range(args.seeds_per_iter):
+            x, acc, opp = rng.random(), 0.0, opps[-1][0]
+            for name, p in opps:
+                acc += p
+                if x < acc:
+                    opp = name
+                    break
+            specs.append((seed, opp, rng.randint(0, 1), args.group))
+            seed += 1
+        return specs
+
+    def do_rollout(it, specs):
+        t = time.time()
+        player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512)
+        games, decisions = rollout(player, specs, pool)
+        return games, decisions, time.time() - t
 
     def run_eval(it):
         player = LLMPlayer(sampler, tok, mode="raw", temperature=0.0, max_batch=512)
@@ -211,38 +241,35 @@ def main():
         log.write(json.dumps(out) + "\n"); log.flush()
         return out
 
-    run_eval(0)
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = ThreadPoolExecutor(max_workers=1)
     seed = args.seed0
+    run_eval(0)
+    ready = do_rollout(0, make_specs())
     for it in range(1, args.iters + 1):
         t0 = time.time()
-        specs = []
-        for _ in range(args.seeds_per_iter):
-            x, acc, opp = rng.random(), 0.0, opps[-1][0]
-            for name, p in opps:
-                acc += p
-                if x < acc:
-                    opp = name
-                    break
-            specs.append((seed, opp, rng.randint(0, 1), args.group))
-            seed += 1
-        player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512)
-        games, decisions = rollout(player, specs, pool)
-        t_roll = time.time() - t0
+        games, decisions, t_roll = ready
+        future = executor.submit(do_rollout, it, make_specs()) if args.async_rollouts else None
         A, R = compute_advantages(games, decisions, args.alpha, args.sigma, args.beta, args.gamma, args.illegal_adv)
         for d, a in zip(decisions, A):
             d["adv"] = float(a)
         train = [d for d in decisions if d["adv"] != 0.0]
 
-        # old log-probs from the trainer (consistent numerics), and reference log-probs
+        # old log-probs (trainer recompute, or the sampler's behaviour log-probs) and reference log-probs
         model.eval()
         with torch.no_grad():
             for mb in bucket_batches([_Ex(d) for d in train], args.micro_tokens, 1024, shuffle=False):
                 batch = [train[i] for i in mb]
-                seq, cnt, tok_lp, rows = seq_logprobs(model, batch, pad_id, device)
-                for d, s, c in zip(batch, seq.tolist(), cnt.tolist()):
-                    d["old_lp"], d["n_tok"] = s, c
+                if args.old_lp == "trainer":
+                    seq, cnt, tok_lp, rows = seq_logprobs(model, batch, pad_id, device)
+                    for d, s_, c in zip(batch, seq.tolist(), cnt.tolist()):
+                        d["old_lp"], d["n_tok"] = s_, c
+                else:
+                    for d in batch:
+                        d["old_lp"], d["n_tok"] = d["behav_lp"], len(d["tokens"])
                 if ref is not None:
-                    seq_r, _, tok_r, _ = seq_logprobs(ref, batch, pad_id, device)
+                    seq_r, _, tok_r, rows = seq_logprobs(ref, batch, pad_id, sdev)
                     tl = tok_r.tolist()
                     rl = rows.tolist()
                     per = defaultdict(list)
@@ -275,6 +302,7 @@ def main():
                 loss = pg.sum() / len(sub)
                 if ref is not None:
                     ref_lp = torch.tensor([v for d in batch for v in d["ref_tok_lp"]], device=device)
+                    assert len(ref_lp) == len(tok_lp)
                     delta = ref_lp - tok_lp
                     k3 = (delta.exp() - delta - 1)
                     kl_seq = torch.zeros(len(batch), device=device).index_add(0, rows, k3) / cnt
@@ -288,7 +316,11 @@ def main():
             stats["gnorm"] += gn / n_mb
             opt.step()
             opt.zero_grad(set_to_none=True)
+        if future is not None:
+            ready = future.result()
         sync_sampler()
+        if future is None:
+            ready = None  # generated after logging/eval below
 
         # logging
         n_tr = max(1, len(train))
@@ -300,7 +332,7 @@ def main():
                "illegal": float(np.mean([d["illegal"] for d in decisions])), "R_mean": float(R.mean()),
                "clipfrac": stats["clipfrac"] / n_tr, "ratio_dev": stats["ratio_dev"] / n_tr,
                "entropy_proxy": stats["neg_lp_tok"] / n_tr, "kl": stats["kl"] / n_tr, "gnorm": stats["gnorm"],
-               "t_rollout": t_roll, "t_iter": time.time() - t0}
+               "t_rollout": t_roll, "t_train": time.time() - t0}
         for opp, v in by_opp.items():
             v = np.array(v)
             rec[f"{opp}_score"], rec[f"{opp}_opp"], rec[f"{opp}_win"] = (float(x) for x in v.mean(0))
@@ -310,6 +342,9 @@ def main():
             run_eval(it)
         if it % args.save_every == 0 or it == args.iters:
             save_checkpoint(model, tok, os.path.join(args.out, "last"))
+        if ready is None and it < args.iters:
+            ready = do_rollout(it, make_specs())
+    executor.shutdown()
     pool.close()
 
 

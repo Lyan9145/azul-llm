@@ -45,11 +45,12 @@ def evaluate(model, tok, val, pad_id, device, max_tokens, n_decode=1000, decode_
         dec = player.decide_ids([val[i].prompt for i in sample], [val[i].legal for i in sample])
     legal = sum(d.action is not None and d.action in val[i].legal for d, i in zip(dec, sample))
     agree = sum(d.action == val[i].action for d, i in zip(dec, sample))
+    tie = sum(d.action in (val[i].best or [val[i].action]) for d, i in zip(dec, sample))
     model.train()
     torch.cuda.empty_cache()
     return {"val_loss": tot_loss / tot_tok, "val_tok_acc": tot_correct / tot_tok,
             "val_move_acc": move_correct / moves, "decode_legal": legal / len(sample),
-            "decode_agree": agree / len(sample)}
+            "decode_agree": agree / len(sample), "decode_best": tie / len(sample)}
 
 
 def main():
