@@ -1,0 +1,54 @@
+# Azul post-training: results log
+
+Work in progress. Every number comes from `evaluation/` on ps. The protocol is in `research/PLAN.md` §10:
+- test seeds 10000–10499, each played twice with seats swapped (1000 games per matchup);
+- 95% bootstrap CIs, resampling seeds;
+- **headline metric: own score**, because the user asked us to prioritise points; win rate is reported too;
+- **raw** = free generation, where an illegal move is counted and replaced by a random legal move;
+- **constrained** = decoding masked to legal moves.
+
+## Decisions taken while running the plan
+- **Points priority (user):**
+  - RL reward is `[(own gain) − 0.5·(opponent gain)]/20 + 0.25·win`, as reward-to-go per round.
+  - Model selection uses dev-seed own score.
+  - Training is only against fixed opponents, never live self-play, so the own-score term can't be inflated by collusion.
+- **Teacher:** depth-3 paranoid search inside the round, alpha = 0.5, partial-line weight 0.5 (`agents/classical.py`, preset `teacher`). It was chosen on calibration seeds 30000–30099 against greedy, minimax2 and other teacher candidates. Depth-4 and wider variants were not clearly stronger (56–58% vs the teacher, CIs reaching 50%).
+- **Interface:** perspective-normalised board text of 257–319 tokens. The output is a move string such as `F3 yellow 2`. No chain-of-thought and no legal-move list (user: "try and see" later).
+- **Engineering:**
+  - A fast pure-Python simulator, cross-checked move by move against `AzulEnv`.
+  - Lockstep batched games, with a process pool for the classical agents.
+  - A flash-linear-attention causal-conv patch: 10.9k → 13.4k train tok/s.
+  - The LM head runs only at the move positions; length-bucketed micro-batches.
+  - Left-padding correctness was checked in fp32: max |Δ log-prob| 0.004.
+
+## Baselines (test seeds, 1000 games per cell; base-model few-shot rows: 300 games)
+
+| Agent | illegal % (raw) | vs random: own score [95% CI] vs opp / win % | vs greedy | vs teacher |
+|---|---|---|---|---|
+| random | 0.0 | 3.2 [3.0, 3.5] vs 3.1 / 50.1 | 1.0 [0.8, 1.1] vs 52.4 / 0.0 | 0.7 [0.6, 0.9] vs 62.8 / 0.0 |
+| greedy | 0.0 | 52.9 [51.8, 54.0] vs 0.9 / 99.9 | 48.5 [47.5, 49.5] vs 48.5 / 50.0 | 40.3 [39.4, 41.1] vs 60.9 / 13.5 |
+| minimax2 | 0.0 | 45.4 [44.5, 46.5] vs 0.5 / 99.9 | 39.8 [38.7, 40.8] vs 33.0 / 64.0 | 27.7 [27.0, 28.5] vs 44.7 / 15.8 |
+| teacher | 0.0 | 63.0 [62.0, 64.0] vs 0.8 / 100.0 | 60.9 [59.9, 61.9] vs 40.3 / 86.5 | 53.4 [52.5, 54.2] vs 53.4 / 50.0 |
+| base, zero-shot, raw | 100.0 | 2.8 [2.5, 3.0] vs 2.8 / 51.4 | 1.0 [0.8, 1.1] vs 51.4 / 0.0 | 0.7 [0.6, 0.8] vs 62.7 / 0.0 |
+| base, zero-shot, constrained | 0.0 | 14.7 [13.9, 15.5] vs 1.6 / 87.6 | 9.2 [8.6, 9.8] vs 51.8 / 1.5 | 6.3 [5.8, 6.7] vs 61.0 / 0.2 |
+| base, 3-shot + rules, raw | 90.4 | 3.6 [3.1, 4.2] vs 2.2 / 60.2 | 1.5 [1.2, 1.8] vs 51.0 / 0.3 | 1.2 [0.9, 1.4] vs 62.4 / 0.0 |
+| base, 3-shot + rules, constrained | 0.0 | 12.5 [11.2, 13.7] vs 2.0 / 80.5 | 8.3 [7.2, 9.4] vs 51.9 / 1.3 | 6.3 [5.6, 7.2] vs 60.6 / 0.3 |
+
+Reading:
+- **The base model can't play.** Without constraints it almost never writes a legal move: 90–100% illegal, scoring like random.
+- **Masking its output to legal moves only lifts it to 8–15 points**, far below even greedy.
+
+## Post-trained models
+(filled in as stages finish)
+
+## Reproduce
+```shell
+bash scripts/setup_ps_venv.sh                                   # venv on ps
+python -m unittest discover -s tests -t .                        # sim/env + text tests
+python -m evaluation.arena --a "random;greedy;minimax2;teacher" --b "random;greedy;teacher" --seeds 10000:10500
+python -m evaluation.eval_llm --model base_model --name base --prefix none --seeds 10000:10500 --out <dir>
+python -m training.sft.gen_data --games 6000 --seed0 1000000 --out train.jsonl.gz      # + val: 200 games, seed0 1900000
+python -m training.sft.train_sft --model base_model --train train.jsonl.gz --val val.jsonl.gz --out ckpt/sft1 \
+    --epochs 1.5 --lr 2e-5 --grad_ckpt --save_epochs
+bash scripts/pipeline_after_sft.sh                               # DAgger -> evals -> RL
+```
