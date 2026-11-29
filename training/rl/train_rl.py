@@ -181,9 +181,11 @@ def main():
     from agents.llm import LLMPlayer
     from evaluation.arena import parse_seeds, play_match, summarize
     from training.common import bucket_batches, save_checkpoint, trainable_param_groups
-    from training.patches import apply_fast_kernels
+    from training.patches import apply_fast_kernels, make_triton_autotune_threadsafe
 
     apply_fast_kernels()
+    if args.async_rollouts:  # sampler thread + trainer thread share Triton autotuners
+        make_triton_autotune_threadsafe()
     torch.backends.cuda.matmul.allow_tf32 = True
     device = "cuda"
     tok = AutoTokenizer.from_pretrained(args.model)
