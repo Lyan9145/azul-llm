@@ -56,7 +56,7 @@ def evaluate(model, tok, val, pad_id, device, max_tokens, n_decode=1000, decode_
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
-    ap.add_argument("--train", required=True, nargs="+")
+    ap.add_argument("--train", required=True, nargs="+", help="path or path:max_examples")
     ap.add_argument("--val", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--epochs", type=float, default=2.0)
@@ -83,7 +83,14 @@ def main():
     tok = AutoTokenizer.from_pretrained(args.model)
     table = CompletionTable(tok)
     t0 = time.time()
-    train = [e for path in args.train for e in load_examples(path, tok, table)]
+    train = []
+    for spec in args.train:  # "path" or "path:max_examples" (random subsample of that file)
+        path, _, n = spec.partition(":")
+        exs = load_examples(os.path.expanduser(path), tok, table)
+        if n:
+            exs = random.Random(args.seed).sample(exs, min(int(n), len(exs)))
+        print(f"  {path}: {len(exs)} examples", flush=True)
+        train += exs
     if args.max_train:
         train = random.Random(args.seed).sample(train, args.max_train)
     val = load_examples(args.val, tok, table)
