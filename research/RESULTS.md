@@ -49,6 +49,7 @@ Same protocol and seeds as the baselines (1000 games per cell, T = 0).
 | SFT final (1.5 epochs), constrained | 0.00 | 61.4 [60.5, 62.3] vs 0.7 / 100.0 | 58.7 [57.9, 59.6] vs 41.7 / 82.2 | 48.8 [47.9, 49.6] vs 54.5 / 37.1 |
 | SFT + DAgger (1 round), raw | 0.02 | 61.0 [60.1, 61.9] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.0 / 83.0 | 48.9 [48.1, 49.7] vs 53.6 / 39.2 |
 | SFT + DAgger (1 round), constrained | 0.00 | 61.5 [60.6, 62.6] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.1 / 82.2 | 49.0 [48.2, 49.8] vs 53.3 / 40.3 |
+| **SFT + DAgger + RL (rl1: 150 iterations, best dev checkpoint = iteration 140), raw** | 0.01 | **65.4** [64.5, 66.5] vs 0.7 / 100.0 | **63.3** [62.4, 64.2] vs 37.9 / 91.8 | **51.4** [50.6, 52.3] vs 47.6 / **58.9** |
 
 Reading:
 - **SFT alone** (teacher distillation, 333k positions, 1.5 epochs) lifts own score:
@@ -60,7 +61,34 @@ Reading:
   - own score is unchanged within CIs (+0.1 to +0.3);
   - win rate vs teacher is +1.6 points, and the teacher's score against it is about 1 point lower;
   - so the student's own state distribution was not a major source of error at this scale.
+- **RL** (outcome reward, points-weighted) adds a further +2.5 to +4.5 own points against every opponent.
+  - The RL policy **outscores its teacher** against random (65.4 vs 63.0) and greedy (63.3 vs 60.9).
+  - Head-to-head it **beats the teacher in 58.9% of games**, 51.4 to 47.6 points.
 - **It writes legal moves essentially always.** Constrained decoding adds nothing, so the remaining gap to the teacher (53.4 vs teacher) is decision quality, not format.
+
+### Paired differences (same seeds and seats; 95% bootstrap CI over seeds; `evaluation/compare.py`)
+| Comparison (raw decoding) | vs random: Δ own | vs greedy: Δ own / Δ opp / Δ win | vs teacher: Δ own / Δ opp / Δ win |
+|---|---|---|---|
+| SFT − base (raw) | +57.9 [57.0, 58.9] | +57.8 [56.8, 58.7] / −9.7 / +81.9 pts | +48.2 [47.3, 49.0] / −8.0 / +37.6 pts |
+| SFT − base (constrained decoding) | +46.0 [44.8, 47.3] | +49.5 [48.3, 50.6] / −10.1 / +80.5 pts | +42.6 [41.7, 43.5] / −6.3 / +37.5 pts |
+| DAgger − SFT | +0.3 [−0.9, 1.5] | +0.1 [−0.9, 1.2] / −0.7 / +1.1 pts | +0.1 [−0.9, 1.0] / −1.0 / +1.6 pts |
+| **RL − DAgger** | **+4.4 [3.1, 5.7]** | **+4.5 [3.3, 5.7]** / −3.1 / +8.9 pts | **+2.5 [1.5, 3.4]** / −6.1 / **+19.7 pts** |
+| RL − SFT | +4.7 [3.4, 6.0] | +4.6 [3.4, 5.8] / −3.8 / +10.0 pts | +2.5 [1.5, 3.5] / −7.1 / +21.2 pts |
+
+### RL run rl1 (dev seeds 20000–20099, 200 games per opponent per eval point, T = 0)
+| iteration | 0 | 20 | 40 | 60 | 80 | 100 | 120 | 140 | 150 |
+|---|---|---|---|---|---|---|---|---|---|
+| own score vs greedy | 58.1 | 58.5 | 62.3 | 62.1 | 61.5 | 61.1 | 62.6 | 62.8 | 62.6 |
+| own score vs teacher | 48.7 | 49.3 | 49.1 | 50.4 | 49.7 | 49.7 | 49.4 | 51.2 | 50.5 |
+| win % vs teacher | 38.5 | 39.8 | 46.5 | 49.7 | 53.7 | 52.2 | 52.5 | 54.7 | 52.8 |
+
+Settings:
+- reward `[Δown − 0.5·Δopp]/20 + 0.25·win` as round-level reward-to-go, with a group baseline over 8 games that share a deal seed;
+- opponents greedy 45% / teacher 45% / random 10%;
+- PPO-clip on a length-normalised sequence ratio, lr 1e-6, KL 0.01 to the DAgger policy, async rollouts (1 update stale);
+- about 110 s per iteration (128 games, ~3.5k decisions).
+
+Over training, KL to the reference grew from 0.0001 to 0.11, and the mean per-token NLL of sampled moves fell from 0.12 to 0.074. The PPO ratio was never clipped, so the update size was set by the lr, not by the trust region.
 
 ## Reproduce
 ```shell
@@ -72,4 +100,5 @@ python -m training.sft.gen_data --games 6000 --seed0 1000000 --out train.jsonl.g
 python -m training.sft.train_sft --model base_model --train train.jsonl.gz --val val.jsonl.gz --out ckpt/sft1 \
     --epochs 1.5 --lr 2e-5 --grad_ckpt --save_epochs
 bash scripts/pipeline_after_sft.sh                               # DAgger -> evals -> RL
+python -m evaluation.compare --a <eval dir A> --b <eval dir B> --mode raw   # paired deltas
 ```
