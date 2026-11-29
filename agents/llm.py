@@ -33,6 +33,9 @@ class Decision:
 
 
 def load_model(path: str, device: str = "cuda", dtype=torch.bfloat16):
+    from training.patches import apply_fast_kernels
+
+    apply_fast_kernels()
     tok = AutoTokenizer.from_pretrained(path)
     model = AutoModelForCausalLM.from_pretrained(path, dtype=dtype).to(device).eval()
     return model, tok
@@ -40,12 +43,13 @@ def load_model(path: str, device: str = "cuda", dtype=torch.bfloat16):
 
 class LLMPlayer:
     def __init__(self, model, tok, mode: str = "raw", temperature: float = 0.0, prefix: str = "",
-                 max_batch: int = 256, max_new_tokens: int = 8, seed: int = 0, name: str = "llm"):
+                 max_batch: int = 256, max_new_tokens: int = 8, seed: int = 0, name: str = "llm",
+                 max_tokens: int = 65536):
         assert mode in ("raw", "constrained")
         self.model, self.tok = model, tok
         self.mode, self.temperature = mode, temperature
         self.prefix_ids = tok(prefix).input_ids if prefix else []
-        self.max_batch, self.max_new_tokens = max_batch, max_new_tokens
+        self.max_batch, self.max_new_tokens, self.max_tokens = max_batch, max_new_tokens, max_tokens
         self.name = name
         self.device = next(model.parameters()).device
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
@@ -68,15 +72,24 @@ class LLMPlayer:
         return [(d.action, d.text) for d in self.decide(turns)]
 
     def decide(self, turns) -> list[Decision]:
+        prompts = [self.prompt_ids(t) for t in turns]
+        return self.decide_ids(prompts, [t["legal_action_ids"] for t in turns])
+
+    def decide_text(self, prompt_texts: list[str], legal: list[list[int]]) -> list[Decision]:
+        prompts = [self.prefix_ids + ids for ids in self.tok(prompt_texts).input_ids]
+        return self.decide_ids(prompts, legal)
+
+    def decide_ids(self, prompts: list[list[int]], legal: list[list[int]]) -> list[Decision]:
         out: list[Decision] = []
-        for i in range(0, len(turns), self.max_batch):
-            out += self._decide_chunk(turns[i:i + self.max_batch])
+        longest = max(map(len, prompts), default=1)
+        chunk = max(1, min(self.max_batch, self.max_tokens // longest))
+        for i in range(0, len(prompts), chunk):
+            out += self._decide_chunk(prompts[i:i + chunk], legal[i:i + chunk])
         return out
 
     # ------------------------------------------------------------------ decoding
     @torch.no_grad()
-    def _decide_chunk(self, turns) -> list[Decision]:
-        prompts = [self.prompt_ids(t) for t in turns]
+    def _decide_chunk(self, prompts: list[list[int]], legal: list[list[int]]) -> list[Decision]:
         B, T = len(prompts), max(map(len, prompts))
         pad = self.tok.pad_token_id
         ids = torch.full((B, T), pad, dtype=torch.long)
@@ -92,7 +105,7 @@ class LLMPlayer:
         last_pos = pos[:, -1]
 
         if self.mode == "constrained":
-            cands = [[(a, self.comp_ids[a]) for a in t["legal_action_ids"]] for t in turns]
+            cands = [[(a, self.comp_ids[a]) for a in lg] for lg in legal]
         tokens = [[] for _ in range(B)]
         logp = torch.zeros(B, device=self.device)
         done = torch.zeros(B, dtype=torch.bool, device=self.device)
