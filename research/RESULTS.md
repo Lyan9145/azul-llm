@@ -1,6 +1,22 @@
 # Azul post-training: results log
 
-Work in progress. Every number comes from `evaluation/` on ps. The protocol is in `research/PLAN.md` §10:
+## Summary
+Qwen3.5-0.8B-Base, post-trained by SFT → DAgger → RL. The table gives own score per game on test seeds (1000 games per cell, raw decoding).
+
+| | vs random | vs greedy | vs teacher (win %) |
+|---|---|---|---|
+| base model | 2.8 | 1.0 | 0.7 (0%) |
+| base model, legal-move masking | 14.7 | 9.2 | 6.3 (0.2%) |
+| SFT (teacher distillation) | 60.7 | 58.7 | 48.9 (37.6%) |
+| **SFT + DAgger + RL (final, rl2)** | **66.5** | **64.3** | **52.4 (60.1%)** |
+| teacher (depth-3 search) | 63.0 | 60.9 | 53.4 (50%) |
+
+The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0.
+
+![score panels](figures/score_panels.png)
+![RL dev curves](figures/rl_curves.png)
+
+Every number comes from `evaluation/` on ps. The protocol is in `research/PLAN.md` §10:
 - test seeds 10000–10499, each played twice with seats swapped (1000 games per matchup);
 - 95% bootstrap CIs, resampling seeds;
 - **headline metric: own score**, because the user asked us to prioritise points; win rate is reported too;
@@ -50,6 +66,7 @@ Same protocol and seeds as the baselines (1000 games per cell, T = 0).
 | SFT + DAgger (1 round), raw | 0.02 | 61.0 [60.1, 61.9] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.0 / 83.0 | 48.9 [48.1, 49.7] vs 53.6 / 39.2 |
 | SFT + DAgger (1 round), constrained | 0.00 | 61.5 [60.6, 62.6] vs 0.7 / 100.0 | 58.8 [57.8, 59.8] vs 41.1 / 82.2 | 49.0 [48.2, 49.8] vs 53.3 / 40.3 |
 | **SFT + DAgger + RL (rl1: 150 iterations, best dev checkpoint = iteration 140), raw** | 0.01 | **65.4** [64.5, 66.5] vs 0.7 / 100.0 | **63.3** [62.4, 64.2] vs 37.9 / 91.8 | **51.4** [50.6, 52.3] vs 47.6 / **58.9** |
+| **SFT + DAgger + RL continued (rl2: 81 more iterations from rl1's last weights, best dev checkpoint = rl2 iteration 50), raw** | 0.00 | **66.5** [65.5, 67.6] vs 0.8 / 100.0 | **64.3** [63.3, 65.2] vs 38.4 / 91.6 | **52.4** [51.6, 53.3] vs 48.3 / **60.1** |
 
 Reading:
 - **SFT alone** (teacher distillation, 333k positions, 1.5 epochs) lifts own score:
@@ -64,7 +81,12 @@ Reading:
 - **RL** (outcome reward, points-weighted) adds a further +2.5 to +4.5 own points against every opponent.
   - The RL policy **outscores its teacher** against random (65.4 vs 63.0) and greedy (63.3 vs 60.9).
   - Head-to-head it **beats the teacher in 58.9% of games**, 51.4 to 47.6 points.
-- **It writes legal moves essentially always.** Constrained decoding adds nothing, so the remaining gap to the teacher (53.4 vs teacher) is decision quality, not format.
+- **Continuing RL (rl2)** for another 81 iterations, until the GPU deadline, added about +1 own point against each opponent.
+  - Only the vs-teacher gain is significant on its own: +1.0 [0.1, 2.0].
+  - The final model scores 66.5 / 64.3 / 52.4 and beats the teacher in 60.1% of games.
+- **It writes legal moves essentially always.** Constrained decoding adds nothing.
+  - The teacher scores 53.4 against itself, and the final model 52.4 against the teacher.
+  - So the remaining difference is decision quality, not format.
 
 ### Paired differences (same seeds and seats; 95% bootstrap CI over seeds; `evaluation/compare.py`)
 | Comparison (raw decoding) | vs random: Δ own | vs greedy: Δ own / Δ opp / Δ win | vs teacher: Δ own / Δ opp / Δ win |
@@ -74,6 +96,10 @@ Reading:
 | DAgger − SFT | +0.3 [−0.9, 1.5] | +0.1 [−0.9, 1.2] / −0.7 / +1.1 pts | +0.1 [−0.9, 1.0] / −1.0 / +1.6 pts |
 | **RL − DAgger** | **+4.4 [3.1, 5.7]** | **+4.5 [3.3, 5.7]** / −3.1 / +8.9 pts | **+2.5 [1.5, 3.4]** / −6.1 / **+19.7 pts** |
 | RL − SFT | +4.7 [3.4, 6.0] | +4.6 [3.4, 5.8] / −3.8 / +10.0 pts | +2.5 [1.5, 3.5] / −7.1 / +21.2 pts |
+| RL continued (rl2) − rl1 | +1.1 [−0.3, 2.5] | +1.0 [−0.1, 2.0] / +0.6 / −0.2 pts | +1.0 [0.1, 2.0] / +0.7 / +1.2 pts |
+| **RL continued (rl2) − DAgger** | **+5.5 [4.1, 7.0]** | **+5.5 [4.3, 6.6]** / −2.6 / +8.7 pts | **+3.5 [2.4, 4.6]** / −5.3 / **+20.8 pts** |
+| RL continued (rl2) − SFT | +5.8 [4.4, 7.2] | +5.6 [4.4, 6.8] / −3.3 / +9.8 pts | +3.6 [2.5, 4.6] / −6.4 / +22.4 pts |
+| **final (rl2) − base (raw)** | **+63.7 [62.7, 64.8]** | **+63.3 [62.4, 64.3]** / −12.9 / +91.6 pts | **+51.7 [50.9, 52.5]** / −14.3 / +60.1 pts |
 
 ### RL run rl1 (dev seeds 20000–20099, 200 games per opponent per eval point, T = 0)
 | iteration | 0 | 20 | 40 | 60 | 80 | 100 | 120 | 140 | 150 |
@@ -90,6 +116,47 @@ Settings:
 
 Over training, KL to the reference grew from 0.0001 to 0.11, and the mean per-token NLL of sampled moves fell from 0.12 to 0.074. The PPO ratio was never clipped, so the update size was set by the lr, not by the trust region.
 
+### RL run rl2 (continuation; same settings, new rollout seeds, `--stop_at` set by the GPU deadline)
+rl2 starts from rl1's *last* weights (iteration 150, not the selected 140) and keeps the DAgger policy as the KL reference. It ran 81 iterations before `--stop_at` ended it.
+
+| rl2 iteration | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 81 (stop) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| own score vs greedy | 62.6 | 63.2 | 63.6 | 63.9 | 63.8 | 64.4 | 63.8 | 62.7 | 62.6 | 62.6 |
+| own score vs teacher | 50.5 | 50.9 | 52.1 | 51.9 | 51.8 | 52.4 | 51.4 | 52.2 | 51.4 | 51.3 |
+| win % vs teacher | 52.7 | 48.5 | 57.0 | 56.2 | 57.0 | 54.7 | 52.2 | 59.5 | 57.8 | 54.0 |
+
+Reading:
+- **Dev select value peaked at 58.40 (iteration 50)**, vs 56.99 for rl1's best, then drifted back to about 57.
+- **The test gain is smaller than the dev gain.** It is about +1.0 on test against +1.4 on dev. This is the expected optimism of picking the maximum of noisy dev evals, and why the headline numbers come from the separate test seeds.
+- **The policy had stopped moving much.** KL to the reference stayed at 0.06–0.08, the per-token NLL at about 0.075, and clipfrac at ≤0.0003. Further gains likely need a change rather than more iterations at lr 1e-6 — for example a higher lr or KL schedule, a stronger opponent mix, or legal-list SFT as the starting point (see the ablation below).
+
+## Ablation: legal-move list in the prompt
+Same SFT recipe as `sft1` (same data, 1.5 epochs, lr 2e-5, same seed). The only change is a compact list of legal moves before `Move:`, grouped by source and colour:
+```
+Legal moves:
+F1 blue: 1 2 3 4 5 floor
+C red: 2 floor
+...
+```
+This adds 80 tokens to the average prompt (281 → 361, +29%).
+
+| Agent (raw decoding, test seeds) | illegal % | vs random | vs greedy: own vs opp / win % | vs teacher: own vs opp / win % |
+|---|---|---|---|---|
+| SFT final | 0.03 | 60.7 | 58.7 vs 41.7 / 81.9 | 48.9 vs 54.7 / 37.6 |
+| SFT final + legal list | 0.00 | 62.3 | 59.7 vs 42.8 / 81.3 | 50.2 vs 54.6 / 40.5 |
+
+| Paired Δ own (legal list − no list) | vs random | vs greedy | vs teacher |
+|---|---|---|---|
+| after epoch 1 | +1.4 [0.0, 2.9] | −0.1 [−1.3, 1.1] | +1.9 [0.8, 2.9] |
+| final (1.5 epochs) | **+1.6 [0.4, 2.7]** | +1.0 [−0.1, 2.0] | **+1.3 [0.3, 2.3]** |
+
+Reading:
+- **The list helps a little.** It gives about +1 to +1.5 own points, with the CI excluding zero against random and teacher. Win rates don't change significantly (vs teacher +2.9 pts [−1.1, 6.7]).
+- **It fits the teacher better.** Validation move agreement with the teacher is 0.70 vs 0.67, and validation loss 0.157 vs 0.168.
+- **Legality was never the bottleneck.** Without the list the model already wrote illegal moves in only 0.03% of moves.
+- **It costs compute.** Prompts are 29% longer. On a shared GPU, training throughput was 8.3k vs 12.1k tok/s and the test eval took 500 vs 300 s per matchup. Part of that gap is GPU contention, not prompt length.
+- **The RL stages above use the no-list prompt.** The gain is about a third to a half of what RL added on top of SFT. So the list is worth carrying into a future SFT → RL pipeline, but it doesn't change the conclusions here.
+
 ## Reproduce
 ```shell
 bash scripts/setup_ps_venv.sh                                   # venv on ps
@@ -99,6 +166,10 @@ python -m evaluation.eval_llm --model base_model --name base --prefix none --see
 python -m training.sft.gen_data --games 6000 --seed0 1000000 --out train.jsonl.gz      # + val: 200 games, seed0 1900000
 python -m training.sft.train_sft --model base_model --train train.jsonl.gz --val val.jsonl.gz --out ckpt/sft1 \
     --epochs 1.5 --lr 2e-5 --grad_ckpt --save_epochs
-bash scripts/pipeline_after_sft.sh                               # DAgger -> evals -> RL
+bash scripts/pipeline_after_sft.sh                               # DAgger -> evals -> RL (rl1)
+bash scripts/stage_rl2.sh <rl1 pid> "YYYY-mm-dd HH:MM"           # rl2 continuation + test eval of its best
+bash scripts/run_ablation_legal.sh <gpu>                         # legal-move-list SFT ablation
 python -m evaluation.compare --a <eval dir A> --b <eval dir B> --mode raw   # paired deltas
+python -m evaluation.plots --summaries <eval dirs>/summary.jsonl --rl_logs ckpt/rl1/log.jsonl ckpt/rl2/log.jsonl \
+    --out research/figures
 ```

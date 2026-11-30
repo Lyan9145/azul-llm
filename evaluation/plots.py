@@ -106,11 +106,13 @@ def rl_curves(evals, out_path, opponents=("greedy", "teacher"), boundary=None):
             ax.text(xs[-1] + 2, ys[-1], f"vs {opp}: " + fmt.format(ys[-1]), color=TEXT, fontsize=8.5, va="center")
         if boundary:
             ax.axvline(boundary, color=REF, linewidth=1, linestyle="--")
+            ax.text(boundary + 2, 1.0, "rl2 →", transform=ax.get_xaxis_transform(),
+                    color=TEXT2, fontsize=8.5, va="top")
         ax.set_xlabel("RL iteration (128 games each)", color=TEXT2, fontsize=9)
         ax.set_title(ylabel, loc="left", color=TEXT, fontsize=10)
         ax.set_xlim(right=max(e["iter"] for e in evals) * 1.22)
     axes[0].legend(frameon=False, fontsize=9, labelcolor=TEXT, loc="lower right")
-    fig.suptitle("RL on top of SFT + DAgger: dev-set evals every 10 iterations (200 games per point)",
+    fig.suptitle("RL on top of SFT + DAgger: dev-set evals every 10 iterations (200 games per point); rl2 continues from rl1's last weights",
                  x=0.01, ha="left", color=TEXT, fontsize=11)
     fig.tight_layout()
     fig.savefig(out_path, dpi=160, facecolor=SURFACE)
