@@ -157,6 +157,23 @@ Reading:
 - **It costs compute.** Prompts are 29% longer. On a shared GPU, training throughput was 8.3k vs 12.1k tok/s and the test eval took 500 vs 300 s per matchup. Part of that gap is GPU contention, not prompt length.
 - **The RL stages above use the no-list prompt.** The gain is about a third to a half of what RL added on top of SFT. So the list is worth carrying into a future SFT → RL pipeline, but it doesn't change the conclusions here.
 
+## Round 2: headroom probes and MC-DAgger pilot (2026-12-01)
+Details and the next-step plan are in `research/PLAN2.md`. All numbers are on calibration seeds 30000–30099 (200 games per cell), with rl2 on the same deals.
+
+| | vs random | vs greedy | vs teacher | vs g05 (held out) | vs minimax2 (held out) |
+|---|---|---|---|---|---|
+| rl2 (final) | 66.7 | 62.3 | 52.3 | 62.9 | 47.0 |
+| Monte Carlo rollout search, generic opponent model, own-points objective | | 82.0–89.5 | 54.7–56.4 | 75.5 (with the default objective) | 45.8 (with the default objective) |
+| search with an exact model of the teacher (seeds 30000–30049) | | | 69.8 (rl2: 51.9) | | |
+| teacher that delays the game end to round 7 | 81.5 | | | | |
+| **MC-DAgger pilot: rl2 + 1 round (mcd1), paired Δ own over 400 games** | +0.5 | +2.0 [−0.1, 4.1] | −0.1 | **+3.2 [1.3, 5.0]** | +0.7 |
+
+Reading:
+- **There is large headroom, but it is in search.**
+  - It comes from multi-round planning (columns, colour sets, fewer wasted tiles) and from game-end timing vs random.
+  - Exact models of the deterministic opponents add more on top.
+- **One round of distilling the search into the policy recovered only a small part of it.**
+
 ## Reproduce
 ```shell
 bash scripts/setup_ps_venv.sh                                   # venv on ps

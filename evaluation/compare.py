@@ -48,16 +48,18 @@ def main():
     ap.add_argument("--b", required=True, help="eval dir of agent B (baseline)")
     ap.add_argument("--mode", default="raw")
     ap.add_argument("--mode_b", default=None, help="decoding mode for B (default: --mode)")
-    ap.add_argument("--opponents", default="random,greedy,teacher")
+    ap.add_argument("--opponents", default="random,greedy,teacher",
+                    help="comma-separated, or semicolon-separated when a spec contains commas")
     args = ap.parse_args()
     name_a, name_b = os.path.basename(os.path.normpath(args.a)), os.path.basename(os.path.normpath(args.b))
-    for opp in args.opponents.split(","):
-        fa = os.path.join(args.a, f"games_{args.mode}_{opp}.jsonl")
-        fb = os.path.join(args.b, f"games_{args.mode_b or args.mode}_{opp}.jsonl")
+    for opp in args.opponents.split(";" if ";" in args.opponents else ","):
+        fname = opp.replace(":", "_")  # as written by evaluation.eval_llm
+        fa = os.path.join(args.a, f"games_{args.mode}_{fname}.jsonl")
+        fb = os.path.join(args.b, f"games_{args.mode_b or args.mode}_{fname}.jsonl")
         if not (os.path.exists(fa) and os.path.exists(fb)):
             continue
         r = paired(load_games(fa), load_games(fb))
-        print(f"{name_a} - {name_b} vs {opp:<8} n={r['pairs']:4d}  own {r['d_own']:+5.2f} "
+        print(f"{name_a} - {name_b} vs {opp[:24]:<8} n={r['pairs']:4d}  own {r['d_own']:+5.2f} "
               f"[{r['d_own_ci'][0]:+.2f}, {r['d_own_ci'][1]:+.2f}]  opp {r['d_opp']:+5.2f} "
               f"[{r['d_opp_ci'][0]:+.2f}, {r['d_opp_ci'][1]:+.2f}]  win {100 * r['d_win']:+5.1f} "
               f"[{100 * r['d_win_ci'][0]:+.1f}, {100 * r['d_win_ci'][1]:+.1f}] pts")
