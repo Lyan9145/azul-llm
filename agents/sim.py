@@ -40,6 +40,10 @@ for _mask in range(32):
             hi += 1
         RUN[_mask][_i] = hi - lo + 1
 POPCOUNT = [bin(m).count("1") for m in range(32)]
+# BY_COLOR[r][mask]: wall row r's bitmask re-indexed by colour (bit c set iff column wall_col(r, c) is
+# set), so a colour is complete iff its bit survives the AND over the five rows.
+BY_COLOR = [[sum(1 << c for c in range(5) if _mask >> ((_r + c) % 5) & 1) for _mask in range(32)]
+            for _r in range(5)]
 
 
 class Board(NamedTuple):
@@ -52,10 +56,9 @@ class Board(NamedTuple):
 def placement_points(rows: list, row: int, col: int) -> int:
     """Points for placing a tile at (row, col) given wall `rows` (tile not yet set)."""
     h = RUN[rows[row]][col]
-    colmask = 0
-    for r in range(5):
-        if rows[r] >> col & 1:
-            colmask |= 1 << r
+    # column `col` as a bitmask over rows (unrolled: this is on the search hot path)
+    colmask = (((rows[0] >> col) & 1) | (((rows[1] >> col) & 1) << 1) | (((rows[2] >> col) & 1) << 2)
+               | (((rows[3] >> col) & 1) << 3) | (((rows[4] >> col) & 1) << 4))
     v = RUN[colmask][row]
     if h > 1 and v > 1:
         return h + v
@@ -63,17 +66,11 @@ def placement_points(rows: list, row: int, col: int) -> int:
 
 
 def end_bonus(rows) -> int:
-    bonus = 0
-    for r in range(5):
-        if rows[r] == 31:
-            bonus += 2
-    for c in range(5):
-        if all(rows[r] >> c & 1 for r in range(5)):
-            bonus += 7
-    for color in range(5):
-        if all(rows[r] >> wall_col(r, color) & 1 for r in range(5)):
-            bonus += 10
-    return bonus
+    """+2 per full row, +7 per full column, +10 per complete colour (bit operations on the row masks)."""
+    r0, r1, r2, r3, r4 = rows
+    return (2 * ((r0 == 31) + (r1 == 31) + (r2 == 31) + (r3 == 31) + (r4 == 31))
+            + 7 * POPCOUNT[r0 & r1 & r2 & r3 & r4]
+            + 10 * POPCOUNT[BY_COLOR[0][r0] & BY_COLOR[1][r1] & BY_COLOR[2][r2] & BY_COLOR[3][r3] & BY_COLOR[4][r4]])
 
 
 def settle(board: Board) -> tuple[list, int, int]:
@@ -83,7 +80,7 @@ def settle(board: Board) -> tuple[list, int, int]:
     for r in range(5):
         color, count = board.lines[r]
         if color >= 0 and count == r + 1:
-            col = wall_col(r, color)
+            col = (r + color) % 5  # wall_col(r, color)
             gained += placement_points(rows, r, col)
             rows[r] |= 1 << col
     score = board.score + gained - FLOOR_PENALTY_CUM[board.floor]
@@ -117,7 +114,7 @@ def legal_moves(sources, board: Board) -> list[int]:
             base = 30 * s + 6 * color
             for t in range(5):
                 lc, ln = lines[t]
-                if rows[t] >> wall_col(t, color) & 1:
+                if rows[t] >> ((t + color) % 5) & 1:  # wall_col(t, color) already tiled
                     continue
                 if lc == -1 or (lc == color and ln < t + 1):
                     out.append(base + t)
@@ -169,7 +166,8 @@ _COLOR_INDEX = {"blue": 0, "yellow": 1, "red": 2, "black": 3, "white": 4}
 
 def board_from_state(pb) -> Board:
     """From azul_env.game.player_board.PlayerBoard."""
-    rows = tuple(sum(1 << c for c in range(5) if pb.wall[r, c]) for r in range(5))
+    wall = pb.wall.tolist()  # one conversion instead of 25 numpy scalar reads
+    rows = tuple(sum(1 << c for c in range(5) if wall[r][c]) for r in range(5))
     lines = tuple((-1, 0) if ln is None else (_COLOR_INDEX[ln[0].value], ln[1]) for ln in pb.pattern_lines)
     return Board(rows, lines, len(pb.floor_line), pb.score)
 

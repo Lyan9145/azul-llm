@@ -15,8 +15,9 @@ Each iteration:
      --baseline mc (RL v3, research/PLAN2.md section 5): A = R_k - (a_k + b_k * V(s)), where V(s) is
      the mean return-to-go of `v_n` classical rollouts from the decision state (training/rl/mc_value.py,
      computed on CPU while the LLM plays) and (a_k, b_k) is a least-squares fit of R on V over the
-     batch's round-k decisions. Scores only change at round end, so R_k is also the return-to-go
-     from every move of round k: the baseline is per move, the return per round.
+     batch's round-k decisions (per round and opponent with --v_calib round_opp). Scores only change
+     at round end, so R_k is also the return-to-go from every move of round k: the baseline is per
+     move, the return per round.
      Then A is divided by the batch std. Illegal or unparsable outputs get A = -illegal_adv instead.
   4. Update. PPO-clip on a length-normalised sequence ratio (GSPO-style), clip-higher, old
      log-probs recomputed by the trainer, optional k3 KL to the reference policy.
@@ -39,14 +40,15 @@ from azul_env import AzulEnv
 
 
 # ---------------------------------------------------------------- rollouts
-def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None):
+def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None, timing=None):
     """Play all games in lockstep. specs_by_group: list of (seed, opponent_spec, llm_seat, n_games).
 
     Returns (games, decisions):
       games[g]     = dict(seed, opp, seat, group, round_start={k: [s0, s1]}, final=[s0, s1], winners)
       decisions[i] = dict(game, round, prompt_ids, tokens, illegal[, v])
     With `vpool`, every LLM decision state is also sent to the value workers (mc_value) and its V
-    is stored as decisions[i]["v"].
+    is stored as decisions[i]["v"]. `timing` (dict) receives wall-time totals: LLM decoding, waiting
+    for the opponent pool, waiting for the value pool after the last move.
     """
     from training.rl.mc_value import mc_value
     from evaluation.arena import _classical_act
@@ -61,6 +63,7 @@ def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None):
     fallback = [random.Random(1_000_003 * g + 17) for g in range(len(games))]
     decisions = []
     v_results = []
+    tm = defaultdict(float)
     active = list(range(len(games)))
     while active:
         llm_g, opp_g = [], []
@@ -80,15 +83,20 @@ def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None):
                 v_results.append(vpool.map_async(mc_value, jobs, chunksize=max(1, len(jobs) // (4 * vcfg["workers"]))))
             prompts = [player.prompt_ids(turns[g]) for g in llm_g]
             legal = [turns[g]["legal_action_ids"] for g in llm_g]
-            for g, p, lg, d in zip(llm_g, prompts, legal, player.decide_ids(prompts, legal)):
+            t0 = time.time()
+            out = player.decide_ids(prompts, legal)
+            tm["t_llm"] += time.time() - t0
+            for g, p, lg, d in zip(llm_g, prompts, legal, out):
                 bad = d.action is None or d.action not in lg
                 decisions.append({"game": g, "round": turns[g]["observation"]["round_number"],
                                   "prompt_ids": p, "tokens": d.tokens, "illegal": bad,
                                   "behav_lp": d.logprob})
                 chosen[g] = fallback[g].choice(lg) if bad else d.action
         if res is not None:
+            t0 = time.time()
             for g, a in zip(opp_g, res.get()):
                 chosen[g] = a
+            tm["t_opp_wait"] += time.time() - t0
         still = []
         for g in active:
             turns[g] = envs[g].step(chosen[g])
@@ -99,16 +107,22 @@ def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None):
                 still.append(g)
         active = still
     if vpool is not None:
+        t0 = time.time()
         vals = [v for r in v_results for v in r.get()]
+        tm["t_v_wait"] += time.time() - t0
         assert len(vals) == len(decisions)
         for d, v in zip(decisions, vals):
             d["v"] = v
+    if timing is not None:
+        timing.update(tm)
     return games, decisions
 
 
-def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv, baseline="group", stats=None):
+def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv, baseline="group", stats=None,
+                       v_calib="round"):
     """Round-level reward-to-go; group baseline per (group, round) or calibrated per-move MC baseline;
-    batch-std normalisation. `stats` (dict) receives baseline diagnostics."""
+    batch-std normalisation. `stats` (dict) receives baseline diagnostics. v_calib: fit the MC
+    calibration (a + b * V) per round ("round") or per (round, opponent) ("round_opp")."""
     def ret(g, k):
         seat, fin, rs = g["seat"], g["final"], g["round_start"]
         rounds = sorted(r for r in rs if r >= k)
@@ -126,36 +140,49 @@ def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv,
     for i, d in enumerate(decisions):
         by_key[(games[d["game"]]["group"], d["round"])].append(i)
     A = np.zeros(len(decisions))
+    A_loo = np.zeros(len(decisions))  # diagnostic: leave-one-out group baseline
     for key, idx in by_key.items():
         # mean over *games* in the group (each game counted once per round)
         per_game = {}
         for i in idx:
             per_game.setdefault(decisions[i]["game"], R[i])
         b = float(np.mean(list(per_game.values())))
-        A[idx] = R[idx] - b if len(per_game) > 1 else 0.0
+        n = len(per_game)
+        A[idx] = R[idx] - b if n > 1 else 0.0
+        A_loo[idx] = (R[idx] - b) * n / (n - 1) if n > 1 else 0.0
     if decisions and "v" in decisions[0]:
         V = np.array([d["v"] for d in decisions])
         rnd = np.array([d["round"] for d in decisions])
+        opp = np.array([games[d["game"]]["opp"] for d in decisions])
+
+        def calibrated(m):
+            """R - (a + b * V) on mask m: least squares, slope clipped to [0, 2] (slope 1 if too few points)."""
+            b_k = float(np.clip(np.polyfit(V[m], R[m], 1)[0], 0.0, 2.0)) if m.sum() >= 8 and V[m].std() > 1e-8 else 1.0
+            a_k = float(R[m].mean() - b_k * V[m].mean())
+            return R[m] - (a_k + b_k * V[m]), b_k
+
         A_mc = np.zeros(len(decisions))
+        A_mco = np.zeros(len(decisions))
         for k in np.unique(rnd):
             m = rnd == k
-            if m.sum() >= 8 and V[m].std() > 1e-8:
-                b_k, a_k = np.polyfit(V[m], R[m], 1)
-                b_k = float(np.clip(b_k, 0.0, 2.0))
-                a_k = float(R[m].mean() - b_k * V[m].mean())
-            else:
-                b_k, a_k = 1.0, float(R[m].mean() - V[m].mean())
-            A_mc[m] = R[m] - (a_k + b_k * V[m])
+            A_mc[m], b_k = calibrated(m)
+            for o in np.unique(opp[m]):
+                A_mco[m & (opp == o)] = calibrated(m & (opp == o))[0]
             if stats is not None:
                 stats[f"v_slope_r{k}"] = b_k
-                stats[f"v_corr_r{k}"] = float(np.corrcoef(V[m], R[m])[0, 1]) if m.sum() > 2 and V[m].std() > 1e-8 else 0.0
+                ok = m.sum() > 2 and V[m].std() > 1e-8 and R[m].std() > 1e-8  # else corrcoef is NaN
+                stats[f"v_corr_r{k}"] = float(np.corrcoef(V[m], R[m])[0, 1]) if ok else 0.0
         if stats is not None:
             nz = np.abs(A) > 0
+            # var_adv_group uses the inclusive group mean (what trains), whose advantages are shrunk by
+            # (n-1)/n; compare var_adv_mc* with the unshrunk leave-one-out variance var_adv_group_loo
             stats["var_adv_group"] = float(A[nz].var()) if nz.any() else 0.0
+            stats["var_adv_group_loo"] = float(A_loo[nz].var()) if nz.any() else 0.0
             stats["var_adv_mc"] = float(A_mc.var())
+            stats["var_adv_mc_round_opp"] = float(A_mco.var())
             stats["var_R"] = float(R.var())
         if baseline == "mc":
-            A = A_mc
+            A = A_mco if v_calib == "round_opp" else A_mc
     elif baseline == "mc":
         raise ValueError("baseline=mc needs decision values (--v_n > 0)")
     std = A[np.abs(A) > 0].std() if np.any(np.abs(A) > 0) else 1.0
@@ -201,6 +228,8 @@ def main():
     ap.add_argument("--v_opp_model", default="greedy=greedy,teacher=g05,random=random",
                     help="rollout model of each real opponent in V rollouts")
     ap.add_argument("--v_workers", type=int, default=32)
+    ap.add_argument("--v_calib", default="round", choices=["round", "round_opp"],
+                    help="fit the MC baseline calibration a + b*V per round, or per (round, opponent)")
     ap.add_argument("--grad_clip", type=float, default=2.0)
     ap.add_argument("--mem_frac", type=float, default=0.0,
                     help="cap this process's CUDA memory to this fraction of the device (shared GPUs)")
@@ -213,6 +242,10 @@ def main():
     ap.add_argument("--clip_high", type=float, default=0.28)
     ap.add_argument("--kl", type=float, default=0.0)
     ap.add_argument("--micro_tokens", type=int, default=16384)
+    ap.add_argument("--sample_tokens", type=int, default=None,
+                    help="max padded prompt tokens per rollout prefill chunk; bounds sampling memory (default "
+                         "32768 for async rollouts sharing the trainer's GPU, where sampling overlaps training; "
+                         "else 65536). Evals always use 65536: they never overlap training.")
     ap.add_argument("--eval_every", type=int, default=10)
     ap.add_argument("--eval_seeds", default="20000:20150")
     ap.add_argument("--eval_opponents", default="random;greedy;teacher;g05")
@@ -232,6 +265,9 @@ def main():
     args = ap.parse_args()
     if args.old_lp is None:
         args.old_lp = "sampler" if args.async_rollouts else "trainer"
+    if args.sample_tokens is None:
+        shared = args.sampler_device in ("cuda", "cuda:0")  # the trainer runs on "cuda" (= cuda:0)
+        args.sample_tokens = 32768 if args.async_rollouts and shared else 65536
     os.makedirs(args.out, exist_ok=True)
     pool = get_context("fork").Pool(args.workers)
     vpool = get_context("fork").Pool(args.v_workers) if args.v_n > 0 else None
@@ -297,13 +333,16 @@ def main():
     def do_rollout(it, specs):
         t = time.time()
         player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512,
-                           legal_list=args.legal_list)
-        games, decisions = rollout(player, specs, pool, vpool=vpool, vcfg=dict(vcfg, seed=it))
-        return games, decisions, time.time() - t
+                           max_tokens=args.sample_tokens, legal_list=args.legal_list)
+        timing = {}
+        games, decisions = rollout(player, specs, pool, vpool=vpool, vcfg=dict(vcfg, seed=it), timing=timing)
+        timing["t_rollout"] = time.time() - t
+        return games, decisions, timing
 
     best = {"value": float("-inf")}
 
     def run_eval(it):
+        t_eval = time.time()
         player = LLMPlayer(sampler, tok, mode="raw", temperature=0.0, max_batch=512, legal_list=args.legal_list)
         out = {"iter": it}
         for opp in args.eval_opponents.split(";"):
@@ -322,6 +361,7 @@ def main():
             save_checkpoint(model, tok, os.path.join(args.out, f"best_it{it:04d}"))  # for weight averaging
         elif it == 0:
             best["value"] = value
+        out["t_eval"] = time.time() - t_eval
         print("EVAL", json.dumps(out), flush=True)
         log.write(json.dumps(out) + "\n"); log.flush()
         return out
@@ -334,16 +374,19 @@ def main():
     ready = do_rollout(0, make_specs())
     for it in range(1, args.iters + 1):
         t0 = time.time()
-        games, decisions, t_roll = ready
-        future = executor.submit(do_rollout, it, make_specs()) if args.async_rollouts else None
+        games, decisions, roll_timing = ready
+        # no rollout for an iteration that will not run (the last one, or past --stop_at)
+        last = it == args.iters or (stop_ts is not None and time.time() > stop_ts)
+        future = executor.submit(do_rollout, it, make_specs()) if args.async_rollouts and not last else None
         bstats = {}
         A, R = compute_advantages(games, decisions, args.alpha, args.sigma, args.beta, args.gamma, args.illegal_adv,
-                                  baseline=args.baseline, stats=bstats)
+                                  baseline=args.baseline, stats=bstats, v_calib=args.v_calib)
         for d, a in zip(decisions, A):
             d["adv"] = float(a)
         train = [d for d in decisions if d["adv"] != 0.0]
 
         # old log-probs (trainer recompute, or the sampler's behaviour log-probs) and reference log-probs
+        t_ref = time.time()
         model.eval()
         with torch.no_grad():
             for mb in bucket_batches([_Ex(d) for d in train], args.micro_tokens, 1024, shuffle=False):
@@ -365,11 +408,14 @@ def main():
                     for j, d in enumerate(batch):
                         d["ref_tok_lp"] = per[j]
         model.train()
+        t_ref = time.time() - t_ref
 
         # PPO-clip update over `minibatches` optimizer steps
+        t_upd = time.time()
         order = list(range(len(train)))
         rng.shuffle(order)
         stats = defaultdict(float)
+        acc = torch.zeros(4, device=device)  # clipfrac, ratio_dev, neg_lp_tok, kl sums: one sync per iteration
         n_mb = max(1, args.minibatches)
         per_mb = (len(order) + n_mb - 1) // n_mb
         for m in range(n_mb):
@@ -394,17 +440,22 @@ def main():
                     k3 = (delta.exp() - delta - 1)
                     kl_seq = torch.zeros(len(batch), device=device).index_add(0, rows, k3) / cnt
                     loss = loss + args.kl * kl_seq.sum() / len(sub)
-                    stats["kl"] += kl_seq.sum().item()
+                    acc[3] += kl_seq.detach().sum()
                 loss.backward()
-                stats["clipfrac"] += ((ratio - clipped).abs() > 1e-6).float().sum().item()
-                stats["ratio_dev"] += (ratio - 1).abs().sum().item()
-                stats["neg_lp_tok"] += (-(seq / cnt)).sum().item()
+                with torch.no_grad():
+                    acc[0] += ((ratio - clipped).abs() > 1e-6).float().sum()
+                    acc[1] += (ratio - 1).abs().sum()
+                    acc[2] += (-(seq / cnt)).sum()
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip).item()
             stats["gnorm"] += gn / n_mb
             opt.step()
             opt.zero_grad(set_to_none=True)
+        stats.update(zip(("clipfrac", "ratio_dev", "neg_lp_tok", "kl"), acc.tolist()))
+        t_upd = time.time() - t_upd
+        t_wait = time.time()
         if future is not None:
             ready = future.result()
+        t_wait = time.time() - t_wait
         sync_sampler()
         if future is None:
             ready = None  # generated after logging/eval below
@@ -419,12 +470,16 @@ def main():
                "illegal": float(np.mean([d["illegal"] for d in decisions])), "R_mean": float(R.mean()),
                "clipfrac": stats["clipfrac"] / n_tr, "ratio_dev": stats["ratio_dev"] / n_tr,
                "entropy_proxy": stats["neg_lp_tok"] / n_tr, "kl": stats["kl"] / n_tr, "gnorm": stats["gnorm"],
-               "t_rollout": t_roll, "t_train": time.time() - t0, **bstats}
+               **roll_timing, "t_ref": t_ref, "t_update": t_upd, "t_wait_rollout": t_wait,
+               "t_train": time.time() - t0,
+               "peak_alloc_gb": torch.cuda.max_memory_allocated(device) / 2**30,
+               "peak_reserved_gb": torch.cuda.max_memory_reserved(device) / 2**30, **bstats}
         for opp, v in by_opp.items():
             v = np.array(v)
             rec[f"{opp}_score"], rec[f"{opp}_opp"], rec[f"{opp}_win"] = (float(x) for x in v.mean(0))
         print(json.dumps(rec), flush=True)
         log.write(json.dumps(rec) + "\n"); log.flush()
+        torch.cuda.reset_peak_memory_stats(device)  # peaks are per logged iteration (incl. eval, sync rollout)
         if it % args.eval_every == 0:
             run_eval(it)
         if it % args.save_every == 0 or it == args.iters:

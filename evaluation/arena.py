@@ -65,6 +65,10 @@ def play_match(player_a, player_b, seeds, pool: Pool | None = None, swap: bool =
         turns.append(env.reset(seed))
         recs.append(GameRecord(seed=seed, seat_of_a=seat_a))
     fallback = [Random(10_007 * s + seat) for s, seat in jobs]
+    # the "random" opponent draws from a per-game seeded stream (in this process), so evaluations are
+    # reproducible and checkpoints are compared on the same random moves (an unseeded RandomAgent in
+    # the pool made dev evals vs random noisy).
+    rand_rng = [Random(7_919 * s + 104_729 * seat + 1) for s, seat in jobs]
     players = {0: player_a, 1: player_b}
     active = list(range(len(jobs)))
     while active:
@@ -78,6 +82,10 @@ def play_match(player_a, player_b, seeds, pool: Pool | None = None, swap: bool =
         for side in (0, 1):
             p = players[side]
             if not need[side] or _is_batched(p):
+                continue
+            if p == "random":
+                for g in need[side]:
+                    chosen[g] = (rand_rng[g].choice(turns[g]["legal_action_ids"]), False, None)
                 continue
             args = [(p, turns[g]) for g in need[side]]
             if pool is not None:

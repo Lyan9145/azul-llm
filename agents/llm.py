@@ -84,7 +84,10 @@ class LLMPlayer:
     def decide_ids(self, prompts: list[list[int]], legal: list[list[int]]) -> list[Decision]:
         out: list[Decision] = []
         longest = max(map(len, prompts), default=1)
-        chunk = max(1, min(self.max_batch, self.max_tokens // longest))
+        cap = max(1, min(self.max_batch, self.max_tokens // longest))
+        # equal-sized chunks (same chunk count as filling each to `cap`): lower peak memory, same speed
+        n_chunks = max(1, -(-len(prompts) // cap))
+        chunk = max(1, -(-len(prompts) // n_chunks))
         for i in range(0, len(prompts), chunk):
             out += self._decide_chunk(prompts[i:i + chunk], legal[i:i + chunk])
         return out

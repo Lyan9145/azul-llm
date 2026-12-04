@@ -33,7 +33,7 @@ class Evaluator:
             for r in range(5):
                 color, count = board.lines[r]
                 if color >= 0 and count < r + 1:
-                    col = sim.wall_col(r, color)
+                    col = (r + color) % 5  # sim.wall_col(r, color)
                     u += self.w_partial * count / (r + 1) * sim.placement_points(rows, r, col)
         if has_marker:
             u += self.w_marker
@@ -45,6 +45,33 @@ class Evaluator:
             return me
         opp = self.utility(st.boards[1 - seat], final_round, st.marker_holder == 1 - seat)
         return me - self.alpha * opp
+
+    def child_values(self, st: SimState, seat: int, final_round: bool) -> list[tuple[float, int, SimState]]:
+        """[(value(child, seat), action, child)] over the legal moves of `st`, in legal-move order.
+
+        Same numbers as calling `value` on every child, but the utility of the board that does not
+        move is computed once: the mover changes only its own board, and the first-player token can
+        only go to the mover, so the other board and its token flag are identical in every child."""
+        mover = st.to_move
+        other = 1 - mover
+        out = []
+        if mover == seat:  # value = U(child's own board) - alpha * U(other board, constant)
+            off = (self.alpha * self.utility(st.boards[other], final_round, st.marker_holder == other)
+                   if self.alpha != 0 else None)
+            for a in sim.legal(st):
+                c = sim.step(st, a)
+                me = self.utility(c.boards[seat], final_round, c.marker_holder == seat)
+                out.append((me if off is None else me - off, a, c))
+        else:  # seat == other: value = U(seat's board, constant) - alpha * U(child's mover board)
+            me = self.utility(st.boards[seat], final_round, st.marker_holder == seat)
+            for a in sim.legal(st):
+                c = sim.step(st, a)
+                if self.alpha == 0:
+                    out.append((me, a, c))
+                else:
+                    out.append((me - self.alpha * self.utility(c.boards[mover], final_round, c.marker_holder == mover),
+                                a, c))
+        return out
 
 
 class RandomAgent:
@@ -76,20 +103,20 @@ class SearchAgent:
         self.name = name or f"search{depth}"
 
     def _ordered(self, st: SimState, final: bool):
-        seat = st.to_move
-        scored = []
-        for a in sim.legal(st):
-            child = sim.step(st, a)
-            scored.append((self.eval.value(child, seat, final), a, child))
+        scored = self.eval.child_values(st, st.to_move, final)
         scored.sort(key=lambda x: (-x[0], x[1]))
         return scored
 
     def _search(self, st: SimState, depth: int, me: int, final: bool) -> float:
         if depth == 0 or sim.round_over(st.sources):
             return self.eval.value(st, me, final)
+        if depth == 1 and st.to_move == me:
+            # last own ply: the children are leaves valued by the same 1-ply value that orders them,
+            # so the max over the top_k ordered children is the max over all children
+            return max(v for v, _, _ in self.eval.child_values(st, me, final))
         if st.to_move != me and depth == 1 and self.opponent == "paranoid":
             # leaf ply: no ordering needed, just the minimum over all replies
-            return min(self.eval.value(sim.step(st, a), me, final) for a in sim.legal(st))
+            return min(v for v, _, _ in self.eval.child_values(st, me, final))
         scored = self._ordered(st, final)
         if st.to_move == me:
             return max(self._search(c, depth - 1, me, final) for _, _, c in scored[: self.top_k])
