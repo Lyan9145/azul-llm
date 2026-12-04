@@ -123,6 +123,8 @@ PRESETS = {
     "minimax2": dict(depth=2, alpha=1.0, opponent="paranoid"),
     # SFT teacher, chosen on calibration seeds 30000-30099 (research/PLAN.md, section 5)
     "teacher": dict(depth=3, top_k=8, alpha=0.5, opponent="paranoid", w_partial=0.5),
+    # held-out evaluation opponent and rollout policy (research/PLAN2.md): 1-ply, alpha 0.5, partial-line credit
+    "g05": dict(depth=1, alpha=0.5, w_partial=0.5, w_marker=1.0),
 }
 
 

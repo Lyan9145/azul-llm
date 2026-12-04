@@ -11,8 +11,13 @@ Each iteration:
      with w in {+1, 0, -1}. alpha < 1 favours own points, which is what the user asked for.
      Training is only against fixed opponents, so the own-score term cannot be inflated by
      self-play collusion.
-  3. Advantage. A = R_k - mean over the group of R_k (same round), divided by the batch std.
-     Illegal or unparsable outputs get A = -illegal_adv instead.
+  3. Advantage. --baseline group: A = R_k - mean over the group of R_k (same round).
+     --baseline mc (RL v3, research/PLAN2.md section 5): A = R_k - (a_k + b_k * V(s)), where V(s) is
+     the mean return-to-go of `v_n` classical rollouts from the decision state (training/rl/mc_value.py,
+     computed on CPU while the LLM plays) and (a_k, b_k) is a least-squares fit of R on V over the
+     batch's round-k decisions. Scores only change at round end, so R_k is also the return-to-go
+     from every move of round k: the baseline is per move, the return per round.
+     Then A is divided by the batch std. Illegal or unparsable outputs get A = -illegal_adv instead.
   4. Update. PPO-clip on a length-normalised sequence ratio (GSPO-style), clip-higher, old
      log-probs recomputed by the trainer, optional k3 KL to the reference policy.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pickle
 import random
 import time
 from collections import defaultdict
@@ -33,13 +39,16 @@ from azul_env import AzulEnv
 
 
 # ---------------------------------------------------------------- rollouts
-def rollout(player, specs_by_group, pool, max_batch=512):
+def rollout(player, specs_by_group, pool, max_batch=512, vpool=None, vcfg=None):
     """Play all games in lockstep. specs_by_group: list of (seed, opponent_spec, llm_seat, n_games).
 
     Returns (games, decisions):
       games[g]     = dict(seed, opp, seat, group, round_start={k: [s0, s1]}, final=[s0, s1], winners)
-      decisions[i] = dict(game, round, prompt_ids, tokens, illegal)
+      decisions[i] = dict(game, round, prompt_ids, tokens, illegal[, v])
+    With `vpool`, every LLM decision state is also sent to the value workers (mc_value) and its V
+    is stored as decisions[i]["v"].
     """
+    from training.rl.mc_value import mc_value
     from evaluation.arena import _classical_act
 
     envs, turns, games = [], [], []
@@ -51,6 +60,7 @@ def rollout(player, specs_by_group, pool, max_batch=512):
             games.append({"seed": seed, "opp": opp, "seat": seat, "group": gi, "round_start": {}, "final": None})
     fallback = [random.Random(1_000_003 * g + 17) for g in range(len(games))]
     decisions = []
+    v_results = []
     active = list(range(len(games)))
     while active:
         llm_g, opp_g = [], []
@@ -62,6 +72,12 @@ def rollout(player, specs_by_group, pool, max_batch=512):
                              chunksize=max(1, len(opp_g) // 64)) if opp_g else None
         chosen = {}
         if llm_g:
+            if vpool is not None:  # snapshot the states now; values are computed while the LLM plays
+                jobs = [(pickle.dumps(envs[g]._state, protocol=pickle.HIGHEST_PROTOCOL), vcfg["me"],
+                         vcfg["opp_model"].get(games[g]["opp"], "greedy"), vcfg["n"],
+                         (vcfg["seed"] * 1_000_003 + len(decisions) + j) & 0xFFFFFFF,
+                         vcfg["alpha"], vcfg["beta"], vcfg["sigma"]) for j, g in enumerate(llm_g)]
+                v_results.append(vpool.map_async(mc_value, jobs, chunksize=max(1, len(jobs) // (4 * vcfg["workers"]))))
             prompts = [player.prompt_ids(turns[g]) for g in llm_g]
             legal = [turns[g]["legal_action_ids"] for g in llm_g]
             for g, p, lg, d in zip(llm_g, prompts, legal, player.decide_ids(prompts, legal)):
@@ -82,11 +98,17 @@ def rollout(player, specs_by_group, pool, max_batch=512):
             else:
                 still.append(g)
         active = still
+    if vpool is not None:
+        vals = [v for r in v_results for v in r.get()]
+        assert len(vals) == len(decisions)
+        for d, v in zip(decisions, vals):
+            d["v"] = v
     return games, decisions
 
 
-def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv):
-    """Round-level reward-to-go, group baseline per (group, round), batch-std normalisation."""
+def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv, baseline="group", stats=None):
+    """Round-level reward-to-go; group baseline per (group, round) or calibrated per-move MC baseline;
+    batch-std normalisation. `stats` (dict) receives baseline diagnostics."""
     def ret(g, k):
         seat, fin, rs = g["seat"], g["final"], g["round_start"]
         rounds = sorted(r for r in rs if r >= k)
@@ -111,6 +133,31 @@ def compute_advantages(games, decisions, alpha, sigma, beta, gamma, illegal_adv)
             per_game.setdefault(decisions[i]["game"], R[i])
         b = float(np.mean(list(per_game.values())))
         A[idx] = R[idx] - b if len(per_game) > 1 else 0.0
+    if decisions and "v" in decisions[0]:
+        V = np.array([d["v"] for d in decisions])
+        rnd = np.array([d["round"] for d in decisions])
+        A_mc = np.zeros(len(decisions))
+        for k in np.unique(rnd):
+            m = rnd == k
+            if m.sum() >= 8 and V[m].std() > 1e-8:
+                b_k, a_k = np.polyfit(V[m], R[m], 1)
+                b_k = float(np.clip(b_k, 0.0, 2.0))
+                a_k = float(R[m].mean() - b_k * V[m].mean())
+            else:
+                b_k, a_k = 1.0, float(R[m].mean() - V[m].mean())
+            A_mc[m] = R[m] - (a_k + b_k * V[m])
+            if stats is not None:
+                stats[f"v_slope_r{k}"] = b_k
+                stats[f"v_corr_r{k}"] = float(np.corrcoef(V[m], R[m])[0, 1]) if m.sum() > 2 and V[m].std() > 1e-8 else 0.0
+        if stats is not None:
+            nz = np.abs(A) > 0
+            stats["var_adv_group"] = float(A[nz].var()) if nz.any() else 0.0
+            stats["var_adv_mc"] = float(A_mc.var())
+            stats["var_R"] = float(R.var())
+        if baseline == "mc":
+            A = A_mc
+    elif baseline == "mc":
+        raise ValueError("baseline=mc needs decision values (--v_n > 0)")
     std = A[np.abs(A) > 0].std() if np.any(np.abs(A) > 0) else 1.0
     A = A / (std + 1e-6)
     for i, d in enumerate(decisions):
@@ -145,21 +192,32 @@ def main():
     ap.add_argument("--seeds_per_iter", type=int, default=16)
     ap.add_argument("--group", type=int, default=8)
     ap.add_argument("--opponents", default="greedy:0.45,teacher:0.45,random:0.1")
-    ap.add_argument("--alpha", type=float, default=0.5)
+    ap.add_argument("--alpha", type=float, default=0.25)
     ap.add_argument("--sigma", type=float, default=20.0)
-    ap.add_argument("--beta", type=float, default=0.25)
+    ap.add_argument("--beta", type=float, default=0.1)
+    ap.add_argument("--baseline", default="mc", choices=["group", "mc"])
+    ap.add_argument("--v_n", type=int, default=8, help="MC rollouts per decision state for V (0 = off)")
+    ap.add_argument("--v_me", default="greedy", help="classical policy for the LLM's seat in V rollouts")
+    ap.add_argument("--v_opp_model", default="greedy=greedy,teacher=g05,random=random",
+                    help="rollout model of each real opponent in V rollouts")
+    ap.add_argument("--v_workers", type=int, default=32)
+    ap.add_argument("--grad_clip", type=float, default=2.0)
+    ap.add_argument("--mem_frac", type=float, default=0.0,
+                    help="cap this process's CUDA memory to this fraction of the device (shared GPUs)")
     ap.add_argument("--gamma", type=float, default=1.0)
     ap.add_argument("--illegal_adv", type=float, default=1.0)
     ap.add_argument("--temperature", type=float, default=1.0)
-    ap.add_argument("--lr", type=float, default=1e-6)
+    ap.add_argument("--lr", type=float, default=2e-6)
     ap.add_argument("--minibatches", type=int, default=4)
     ap.add_argument("--clip_low", type=float, default=0.2)
     ap.add_argument("--clip_high", type=float, default=0.28)
     ap.add_argument("--kl", type=float, default=0.0)
     ap.add_argument("--micro_tokens", type=int, default=16384)
     ap.add_argument("--eval_every", type=int, default=10)
-    ap.add_argument("--eval_seeds", default="20000:20100")
-    ap.add_argument("--eval_opponents", default="greedy;teacher")
+    ap.add_argument("--eval_seeds", default="20000:20150")
+    ap.add_argument("--eval_opponents", default="random;greedy;teacher;g05")
+    ap.add_argument("--select_opponents", default="random;greedy;teacher",
+                    help="dev selection value = mean own score over these (others are only monitored)")
     ap.add_argument("--save_every", type=int, default=20)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=3_000_000)
@@ -176,6 +234,11 @@ def main():
         args.old_lp = "sampler" if args.async_rollouts else "trainer"
     os.makedirs(args.out, exist_ok=True)
     pool = get_context("fork").Pool(args.workers)
+    vpool = get_context("fork").Pool(args.v_workers) if args.v_n > 0 else None
+    if args.baseline == "mc" and vpool is None:
+        raise SystemExit("--baseline mc needs --v_n > 0")
+    vcfg = {"me": args.v_me, "n": args.v_n, "alpha": args.alpha, "beta": args.beta, "sigma": args.sigma,
+            "workers": args.v_workers, "opp_model": dict(kv.split("=") for kv in args.v_opp_model.split(","))}
 
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -190,6 +253,9 @@ def main():
         make_triton_autotune_threadsafe()
     torch.backends.cuda.matmul.allow_tf32 = True
     device = "cuda"
+    if args.mem_frac > 0:
+        for d in sorted({torch.device(device).index or 0, torch.device(args.sampler_device).index or 0}):
+            torch.cuda.set_per_process_memory_fraction(args.mem_frac, d)
     tok = AutoTokenizer.from_pretrained(args.model)
     pad_id = tok.pad_token_id
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32).to(device)
@@ -232,7 +298,7 @@ def main():
         t = time.time()
         player = LLMPlayer(sampler, tok, mode="raw", temperature=args.temperature, seed=it, max_batch=512,
                            legal_list=args.legal_list)
-        games, decisions = rollout(player, specs, pool)
+        games, decisions = rollout(player, specs, pool, vpool=vpool, vcfg=dict(vcfg, seed=it))
         return games, decisions, time.time() - t
 
     best = {"value": float("-inf")}
@@ -246,13 +312,14 @@ def main():
             out[f"eval_{opp}_opp"] = s["score_b"]
             out[f"eval_{opp}_win"] = s["win_a"]
             out[f"eval_{opp}_illegal"] = s["illegal_rate"]
-        # model selection on dev seeds: mean own score over the eval opponents (points priority)
-        value = float(np.mean([out[f"eval_{o}_score"] for o in args.eval_opponents.split(";")]))
+        # model selection on dev seeds: mean own score over the selection opponents (points priority)
+        value = float(np.mean([out[f"eval_{o}_score"] for o in args.select_opponents.split(";")]))
         out["select_value"] = value
         if it > 0 and value > best["value"]:
             best["value"] = value
             out["new_best"] = True
             save_checkpoint(model, tok, os.path.join(args.out, "best"))
+            save_checkpoint(model, tok, os.path.join(args.out, f"best_it{it:04d}"))  # for weight averaging
         elif it == 0:
             best["value"] = value
         print("EVAL", json.dumps(out), flush=True)
@@ -269,7 +336,9 @@ def main():
         t0 = time.time()
         games, decisions, t_roll = ready
         future = executor.submit(do_rollout, it, make_specs()) if args.async_rollouts else None
-        A, R = compute_advantages(games, decisions, args.alpha, args.sigma, args.beta, args.gamma, args.illegal_adv)
+        bstats = {}
+        A, R = compute_advantages(games, decisions, args.alpha, args.sigma, args.beta, args.gamma, args.illegal_adv,
+                                  baseline=args.baseline, stats=bstats)
         for d, a in zip(decisions, A):
             d["adv"] = float(a)
         train = [d for d in decisions if d["adv"] != 0.0]
@@ -330,7 +399,7 @@ def main():
                 stats["clipfrac"] += ((ratio - clipped).abs() > 1e-6).float().sum().item()
                 stats["ratio_dev"] += (ratio - 1).abs().sum().item()
                 stats["neg_lp_tok"] += (-(seq / cnt)).sum().item()
-            gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item()
+            gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip).item()
             stats["gnorm"] += gn / n_mb
             opt.step()
             opt.zero_grad(set_to_none=True)
@@ -350,7 +419,7 @@ def main():
                "illegal": float(np.mean([d["illegal"] for d in decisions])), "R_mean": float(R.mean()),
                "clipfrac": stats["clipfrac"] / n_tr, "ratio_dev": stats["ratio_dev"] / n_tr,
                "entropy_proxy": stats["neg_lp_tok"] / n_tr, "kl": stats["kl"] / n_tr, "gnorm": stats["gnorm"],
-               "t_rollout": t_roll, "t_train": time.time() - t0}
+               "t_rollout": t_roll, "t_train": time.time() - t0, **bstats}
         for opp, v in by_opp.items():
             v = np.array(v)
             rec[f"{opp}_score"], rec[f"{opp}_opp"], rec[f"{opp}_win"] = (float(x) for x in v.mean(0))
@@ -371,6 +440,8 @@ def main():
             ready = do_rollout(it, make_specs())
     executor.shutdown()
     pool.close()
+    if vpool is not None:
+        vpool.close()
 
 
 class _Ex:
