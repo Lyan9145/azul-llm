@@ -9,7 +9,7 @@ export PYTHONPATH=. PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=.venv/bin/python
 log() { echo "[$(date '+%F %T')] $*"; }
 log "mix round $K from: $FILES"
-$PY scripts/eg_mix.py --out $D/sft/eg${K}/mix --dup 3 --keep 20000 --anchor 20000 $FILES || exit 1
+$PY scripts/eg_mix.py --out $D/sft/eg${K}/mix --dup ${DUP:-3} --keep ${KEEP:-20000} --anchor ${ANCHOR:-20000} $FILES || exit 1
 log "SFT eg${K} from $INIT"
 CUDA_VISIBLE_DEVICES=$GPU $PY -m training.sft.train_sft --model $INIT --train $D/sft/eg${K}/mix_train.jsonl.gz \
   --val $D/sft/eg${K}/mix_val.jsonl.gz --out $D/ckpt/eg${K} --epochs $EPOCHS --lr 5e-6 --warmup 50 --batch_seqs 128 \
