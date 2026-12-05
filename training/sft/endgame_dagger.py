@@ -79,7 +79,9 @@ def label_job(job):
     else:
         if temp != 0 or illegal or student_action not in legal:
             return None
-        action, kind = student_action, "anchor"
+        action = student_action
+        # contrast anchors: vs an opponent that can end the game, completing a row early is kept
+        kind = "anchor_complete" if completes_row_early(turn, student_action, cfg["R"]) else "anchor"
     return {"seed": seed, "ply": len(prefix), "seat": seat, "round": rnd, "opp": opp, "kind": kind,
             "prompt": render_prompt(turn["observation"], seat), "action": action, "legal": legal,
             "behaviour": "student", "student_action": student_action, "temperature": temp}

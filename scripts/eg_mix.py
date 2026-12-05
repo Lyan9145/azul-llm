@@ -2,7 +2,9 @@
 
   corrections (kind delay/illegal, any temperature): all, repeated --dup times
   keep (student's own move vs random, T=0 games only): up to --keep
-  anchor (student's own move vs other opponents, T=0): up to --anchor
+  anchor (student's own move vs other opponents, T=0): up to --anchor, preferring rounds >= --late
+  anchor_complete (anchors where the student's move completes a row early; the contrast to the
+    corrections, so the delay stays conditional on the opponent): all, repeated --contrast_dup times
 Validation = the corrections of 10% of seeds (no duplication); anchors are checked by dev evals.
 
 python scripts/eg_mix.py --out DIR/mix --dup 2 --keep 40000 --anchor 30000 IN1.jsonl.gz [IN2 ...]
@@ -18,6 +20,8 @@ ap.add_argument("--out", required=True, help="prefix: writes <out>_train.jsonl.g
 ap.add_argument("--dup", type=int, default=2)
 ap.add_argument("--keep", type=int, default=40000)
 ap.add_argument("--anchor", type=int, default=30000)
+ap.add_argument("--contrast_dup", type=int, default=1)
+ap.add_argument("--late", type=int, default=4)
 ap.add_argument("inputs", nargs="+")
 args = ap.parse_args()
 
@@ -32,12 +36,15 @@ for r in recs:
     (val if is_val(r) else train).append(r)
 corr = [r for r in train if r["kind"] in ("delay", "illegal")]
 keep = [r for r in train if r["kind"] == "keep" and r["temperature"] == 0]
-anchor = [r for r in train if r["kind"] == "anchor"]
+contrast = [r for r in train if r["kind"] == "anchor_complete"]
+late = [r for r in train if r["kind"] == "anchor" and r["round"] >= args.late]
+early = [r for r in train if r["kind"] == "anchor" and r["round"] < args.late]
 keep = rng.sample(keep, min(args.keep, len(keep)))
-anchor = rng.sample(anchor, min(args.anchor, len(anchor)))
-mix = corr * args.dup + keep + anchor
+late = rng.sample(late, min(args.anchor, len(late)))
+early = rng.sample(early, min(max(0, args.anchor - len(late)), len(early)))
+mix = corr * args.dup + keep + late + early + contrast * args.contrast_dup
 rng.shuffle(mix)
-val = [r for r in val if r["kind"] in ("delay", "illegal")]  # SFT val tracks how many corrections are learned
+val = [r for r in val if r["kind"] in ("delay", "illegal", "anchor_complete")]  # SFT val: corrections + contrasts
 for name, rows in (("train", mix), ("val", val)):
     with gzip.open(f"{args.out}_{name}.jsonl.gz", "wt") as f:
         for r in rows:
