@@ -209,6 +209,32 @@ Reading:
 - **The opponents barely score more** (+0 to +2), even though the reward penalises their points less than rl2's did (α 0.25 against 0.5).
 - **It took the better baseline, not a bigger step.** With the old group baseline and otherwise identical settings, RL stayed flat. Doubling the learning rate did not help.
 
+## Round 2, step 2: game-end control vs random (2026-12-05, in progress)
+Goal: against an opponent that cannot end the game (random), avoid completing a wall row early, so that the game runs longer and scores more. The behaviour must stay off against opponents that can end the game.
+
+**Probes** (dev seeds 20000–20149, 300 games vs random):
+
+| agent | own score | rounds |
+|---|---|---|
+| teacher | 62.2 | 5.0 |
+| end-aware teacher (penalty 30 for its own full row before round R), R = 7 / 8 / 9 | 81.5 / **82.9** / 77.9 | 6.5 / 7.0 / 7.2 |
+| rl3 | 72.6 | 5.0 |
+| rl3, early row-completing moves masked out (constrained decoding), R = 6 / 7 / 8 / 9 | 81.3 / **83.3** / 74.7 / 67.5 | 5.9 / 6.6 / 7.1 / 7.4 |
+| rl3 masked (R = 7) only while the opponent's fullest wall row has ≤ 3 tiles | 78.5 (no change vs greedy, teacher or g05) | 5.7 |
+
+Bug fixed on the way: the probe's old end-aware agent overrode `Evaluator.value`. The optimised search orders moves through `child_values`, so the override was silently bypassed. The penalty now lives in `agents/classical.EndAwareEvaluator`, which overrides both.
+
+**DAgger attempts** (all from rl3, dev eval, own score vs random / greedy / teacher / g05; rl3 = 72.6 / 72.7 / 60.5 / 70.1):
+
+| labels | result |
+|---|---|
+| student's move, replaced by the end-aware teacher's move where it completes a row early (2 epochs) | 72.7 / 68.8 / 58.8 / 67.8: only 34% of corrections learned, and general play suffered |
+| self-masked: student plays with the mask on vs random, label = its masked argmax; anchors = its own moves vs greedy/teacher (1 epoch) | 79.1 / **58.4 / 51.0 / 55.9**: delayed against every opponent |
+| self-masked + **contrast anchors** (states vs greedy/teacher where its own move completes a row early, kept, ×3) → `egsm1c` | **78.3** / 71.3 / 60.7 / 70.5: conditional |
+
+- A second DAgger round adds little. egsm1c needs only 0.17 corrections per game, and masking it gives just 80.4.
+- The remaining gap to masked rl3 (83.3) is in how well it plays the longer rounds 6–7. That is left to RL: from egsm1c with RL v3 settings, random-opponent share 20% (`rl4_r20`) and 35% (`rl4_r35`).
+
 ## Reproduce
 ```shell
 bash scripts/setup_ps_venv.sh                                   # venv on ps
