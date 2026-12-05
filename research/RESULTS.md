@@ -174,6 +174,40 @@ Reading:
   - Exact models of the deterministic opponents add more on top.
 - **One round of distilling the search into the policy recovered only a small part of it.**
 
+## Round 2, step 1: RL v3 with a per-move Monte Carlo baseline (2026-12-04/05)
+Setup (research/PLAN2.md §5, step 1; user decisions: reward α = 0.25 with a small win bonus β = 0.1, general strength first):
+- **Start:** rl2/best, with KL 0.01 to it. lr 2e-6, gradient clip 2.0, 256 games per iteration (32 seeds × 8), opponents greedy 45% / teacher 45% / random 10%.
+- **Baseline:** for every LLM decision, V(s) = mean RL return-to-go of 8 classical rollouts from that state (g05 plays our seat; the opponent is modelled as greedy, g05 or random). The bag order is reshuffled per rollout. V is calibrated to the realised returns by a per-(round, opponent) linear fit, and A = R − fitted V (`training/rl/mc_value.py`, `--baseline mc`). It costs about 0 s of wall time: the rollouts run on CPU while the LLM plays.
+- **Before launch,** an independent review fixed a single-GPU out-of-memory crash, made dev evals vs random reproducible (the random opponent is now seeded per game), and cut GPU time per iteration by 21% (faster classical agents, bit-identical moves; fused RMSNorm).
+- **Hardware:** one GPU per run (GPUs 1 and 2, shared with other users, memory capped at half a card), about 240 s per iteration.
+
+Gate: the same start, deals and settings, with only the baseline changed. Dev own score (300 games per opponent, seeds 20000–20149) is the mean over random, greedy and teacher:
+
+| iteration | 0 | 10 | 20 | 30 | 40 |
+|---|---|---|---|---|---|
+| A: MC baseline (rl3a_mc) | 60.9 | 61.4 | 62.3 | 63.3 | **64.1** |
+| B: group baseline, as in rl2 (rl3b_group) | 60.9 | 60.7 | 61.3 | 61.9 | 61.7 |
+
+- B was stopped after iteration 40.
+- A continued to 150 iterations, reaching dev 67.9–68.5 from iteration 100 on.
+- A branch at lr 4e-6 (rl3c_mc_lr4, started from A's iteration 40, on the same deals as A) was ahead only briefly and ended below A: dev 67.7 at C's iteration 100, against 68.5 at A's matching iteration 140.
+- **Final model:** the uniform weight average of A's dev-best checkpoints at iterations 100, 110 and 140 (`ckpt/rl3a_mc/avg_100_110_140`). On dev it scored 68.6, against 68.5 for the best single checkpoint.
+
+Test seeds (10000–10499, both seats, 1000 games per cell, raw decoding, T = 0). rl2 was re-evaluated with the seeded random opponent; it reproduces its earlier numbers within 0.3.
+
+| | vs random | vs greedy | vs teacher | vs g05 (held out) | vs minimax2 (held out) |
+|---|---|---|---|---|---|
+| rl2: own / opp / win % | 66.6 / 0.8 / 100 | 64.4 / 38.4 / 92.0 | 52.7 / 48.4 / 59.6 | 63.6 / 40.7 / 88.4 | 47.2 / 27.6 / 86.4 |
+| **rl3 (avg): own / opp / win %** | **71.4** / 0.9 / 100 | **71.5** / 39.2 / 96.2 | **61.3** / 48.1 / 79.6 | **70.2** / 42.4 / 94.0 | **54.7** / 29.7 / 92.8 |
+| Δ own, paired [95% CI] | +4.9 [+3.5, +6.2] | +7.1 [+5.7, +8.4] | +8.6 [+7.5, +9.7] | +6.6 [+5.4, +7.7] | +7.5 [+6.4, +8.7] |
+| Δ win (pts) | 0 | +4.2 [+2.2, +6.3] | +20.1 [+16.4, +23.7] | +5.5 [+3.1, +7.8] | +6.5 [+3.9, +9.1] |
+
+Reading:
+- **Own score rises by 5–9 points against every opponent.** The gains vs the never-trained g05 and minimax2 (+6.6, +7.5) are as large as vs the training opponents, so this is general play rather than exploiting greedy and teacher.
+- **Against the teacher, rl3 now scores 61.3**, against the teacher's own 53.4 in self-play, and wins 80% of games head to head.
+- **The opponents barely score more** (+0 to +2), even though the reward penalises their points less than rl2's did (α 0.25 against 0.5).
+- **It took the better baseline, not a bigger step.** With the old group baseline and otherwise identical settings, RL stayed flat. Doubling the learning rate did not help.
+
 ## Reproduce
 ```shell
 bash scripts/setup_ps_venv.sh                                   # venv on ps
