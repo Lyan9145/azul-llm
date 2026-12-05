@@ -10,6 +10,13 @@ The student plays seeded games. Its own decision states are labelled as follows:
     own move, from T=0 games only.
 Output: SFT records (prompt, action, legal, ...) readable by training/sft/train_sft.py, plus stats.
 
+--labeller self_mask (default; the endaware labels above were hard to learn and hurt general play):
+  the vs-random games are played by the student itself with the early row-completing moves masked
+  out (constrained decoding over the remaining legal moves; research/probes/delay_mask.py). The label
+  at every visited state is that masked argmax: kind "delay" where the mask changed the student's
+  argmax, else "keep". With T > 0 the played move is sampled from the masked policy, and the label is
+  still the masked argmax. The states therefore come from the target policy, rounds 6+ included.
+
 python -m training.sft.endgame_dagger --model CKPT --out DIR/round1.jsonl.gz \
     --games random:1600,greedy:300,teacher:300 --seed0 5000000
 """
@@ -18,6 +25,7 @@ import argparse
 import gzip
 import json
 import time
+import zlib
 from collections import Counter
 from multiprocessing import get_context
 
@@ -77,6 +85,34 @@ def label_job(job):
             "behaviour": "student", "student_action": student_action, "temperature": temp}
 
 
+class _SelfMaskRecorder:
+    """Batched player for play_match: plays the student's masked policy and records labels."""
+
+    def __init__(self, greedy_player, sample_player, R, temp, out):
+        self.g, self.s, self.R, self.temp, self.out = greedy_player, sample_player, R, temp, out
+
+    def act_batch(self, turns):
+        legal = [t["legal_action_ids"] for t in turns]
+        allowed = [[a for a in lg if not completes_row_early(t, a, self.R)] or lg for t, lg in zip(turns, legal)]
+        prompts = [self.g.prompt_ids(t) for t in turns]
+        full = self.g.decide_ids(prompts, legal)
+        masked = [d.action for d in full]
+        redo = [i for i, (a, al) in enumerate(zip(masked, allowed)) if a not in al]
+        if redo:
+            for i, d in zip(redo, self.g.decide_ids([prompts[i] for i in redo], [allowed[i] for i in redo])):
+                masked[i] = d.action
+        played = masked if self.temp == 0 else [d.action for d in self.s.decide_ids(prompts, allowed)]
+        for i, t in enumerate(turns):
+            seat = t["current_player"]
+            prompt = render_prompt(t["observation"], seat)
+            self.out.append({"seed": zlib.crc32(prompt.encode()), "seat": seat,
+                             "round": t["observation"]["round_number"], "opp": "random",
+                             "kind": "delay" if i in set(redo) else "keep", "prompt": prompt,
+                             "action": masked[i], "legal": legal[i], "behaviour": "student_masked",
+                             "student_action": full[i].action, "temperature": self.temp})
+        return [(a, None) for a in played]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -85,9 +121,10 @@ def main():
                     help="opponent:seeds per temperature for random; anchors are played at T=0 only")
     ap.add_argument("--temperatures", default="0,1.0", help="temperatures for the vs-random games")
     ap.add_argument("--seed0", type=int, default=5_000_000)
-    ap.add_argument("--R", type=int, default=8)
+    ap.add_argument("--R", type=int, default=7)
     ap.add_argument("--P", type=float, default=30.0)
     ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--labeller", default="self_mask", choices=["self_mask", "endaware"])
     args = ap.parse_args()
     pool = get_context("fork").Pool(args.workers)  # fork before CUDA is initialised
 
@@ -97,7 +134,7 @@ def main():
     model, tok = load_model(args.model)
     cfg = {"R": args.R, "labeller": f"endaware:R={args.R},P={args.P:g}"}
     t0 = time.time()
-    jobs, seed = [], args.seed0
+    jobs, seed, direct = [], args.seed0, []
     for spec in args.games.split(","):
         opp, n = spec.rsplit(":", 1)
         temps = [float(t) for t in args.temperatures.split(",")] if opp == "random" else [0.0]
@@ -105,6 +142,14 @@ def main():
             player = LLMPlayer(model, tok, mode="raw", temperature=temp, seed=seed, max_batch=512)
             seeds = list(range(seed, seed + int(n)))
             seed += int(n)
+            if opp == "random" and args.labeller == "self_mask":
+                g = LLMPlayer(model, tok, mode="constrained", temperature=0.0, max_batch=512)
+                smp = LLMPlayer(model, tok, mode="constrained", temperature=temp, seed=seed, max_batch=512) if temp else None
+                recs = play_match(_SelfMaskRecorder(g, smp, args.R, temp, direct), opp, seeds, pool=pool)
+                s = summarize(recs)
+                print(f"T={temp} masked vs {opp}: n={s['games']} score {s['score_a']:.1f} vs {s['score_b']:.1f} "
+                      f"rounds {sum(r.rounds for r in recs) / len(recs):.2f} {time.time() - t0:.0f}s", flush=True)
+                continue
             recs = play_match(player, opp, seeds, pool=pool)
             s = summarize(recs)
             print(f"T={temp} vs {opp}: n={s['games']} score {s['score_a']:.1f} vs {s['score_b']:.1f} "
@@ -117,8 +162,9 @@ def main():
                         jobs.append((r.seed, r.actions[:ply], a, ply in bad, opp, temp, cfg))
     del model
     n_kind, by_round = Counter(), Counter()
+    import itertools
     with gzip.open(args.out, "wt") as f:
-        for rec in pool.imap(label_job, jobs, chunksize=32):
+        for rec in itertools.chain(direct, pool.imap(label_job, jobs, chunksize=32)):
             if rec is None:
                 continue
             n_kind[rec["kind"]] += 1
