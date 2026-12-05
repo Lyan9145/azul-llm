@@ -74,6 +74,30 @@ class Evaluator:
         return out
 
 
+class EndAwareEvaluator(Evaluator):
+    """Evaluator that delays the game end: -P if the evaluated seat's own wall would hold a full
+    row after settling, in a round before R (research/PLAN2.md step 2; only sensible against
+    opponents that cannot end the game themselves). Overrides both `value` and `child_values`,
+    since the search orders and scores leaves through either."""
+
+    def __init__(self, R: int = 7, P: float = 30.0, **kw):
+        super().__init__(**kw)
+        self.R, self.P = R, P
+
+    def _pen(self, board: sim.Board, round_number: int) -> float:
+        if round_number >= self.R:
+            return 0.0
+        rows, _, _ = sim.settle(board)
+        return self.P if 31 in rows else 0.0
+
+    def value(self, st: SimState, seat: int, final_round: bool) -> float:
+        return super().value(st, seat, final_round) - self._pen(st.boards[seat], st.round_number)
+
+    def child_values(self, st: SimState, seat: int, final_round: bool):
+        return [(v - self._pen(c.boards[seat], c.round_number), a, c)
+                for v, a, c in super().child_values(st, seat, final_round)]
+
+
 class RandomAgent:
     name = "random"
 
@@ -161,6 +185,14 @@ def make_agent(spec: str, seed: int | None = None):
         return RandomAgent(seed)
     if spec in PRESETS:
         return SearchAgent(seed=seed, name=spec, **PRESETS[spec])
+    if spec.startswith("endaware"):
+        # endaware:R=7,P=30[,base=teacher]: a preset whose evaluator penalises its own early full row
+        kv = dict(x.split("=") for x in spec.split(":", 1)[1].split(",")) if ":" in spec else {}
+        agent = SearchAgent(seed=seed, name=spec, **PRESETS[kv.get("base", "teacher")])
+        ev = agent.eval
+        agent.eval = EndAwareEvaluator(int(kv.get("R", 7)), float(kv.get("P", 30)),
+                                       alpha=ev.alpha, w_partial=ev.w_partial, w_marker=ev.w_marker)
+        return agent
     if spec.startswith("search"):
         kwargs = {}
         if ":" in spec:

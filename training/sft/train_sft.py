@@ -73,12 +73,15 @@ def main():
     ap.add_argument("--save_epochs", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
+    ap.add_argument("--mem_frac", type=float, default=0.0, help="cap CUDA memory to this fraction (shared GPUs)")
     args = ap.parse_args()
 
     apply_fast_kernels()
     torch.manual_seed(args.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     device = "cuda"
+    if args.mem_frac > 0:
+        torch.cuda.set_per_process_memory_fraction(args.mem_frac, 0)
     os.makedirs(args.out, exist_ok=True)
     log = open(os.path.join(args.out, "log.jsonl"), "a")
     tok = AutoTokenizer.from_pretrained(args.model)

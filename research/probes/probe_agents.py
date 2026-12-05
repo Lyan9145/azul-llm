@@ -124,9 +124,8 @@ ROLL_POLICIES = {
 
 
 def make_agent(spec, seed=None):
-    if spec.startswith("endaware"):
-        kv = _kv(spec)
-        return EndAwareAgent(int(kv.get("R", 6)), float(kv.get("P", 30)), kv.get("base", "teacher"))
+    if spec.startswith("endaware"):  # agents.classical.EndAwareEvaluator (the old EndAwareAgent's value
+        return _orig_make(spec, seed)  # override is bypassed by the optimised search's child_values)
     if spec.startswith("mcroll"):
         kv = _kv(spec)
         return MCRolloutAgent(int(kv.get("k", 6)), int(kv.get("n", 8)), kv.get("cand", "teacher"), kv.get("roll", "greedy"),
