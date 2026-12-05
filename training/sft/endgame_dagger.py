@@ -35,14 +35,17 @@ def _agent(spec):
 
 
 def completes_row_early(turn, action, R):
-    """True if `action` leaves the mover's settled wall with a full row in a round before R."""
+    """True if `action` newly gives the mover's settled wall a full row in a round before R. A move
+    made after a row-completing line is already pending is not flagged: avoiding the end was no
+    longer possible there, and those states are off the corrected policy's path anyway."""
     from agents import sim
     st = sim.from_turn(turn)
     if st.round_number >= R:
         return False
+    if 31 in sim.settle(st.boards[st.to_move])[0]:
+        return False
     child = sim.step(st, action)
-    rows, _, _ = sim.settle(child.boards[st.to_move])
-    return 31 in rows
+    return 31 in sim.settle(child.boards[st.to_move])[0]
 
 
 def label_job(job):
