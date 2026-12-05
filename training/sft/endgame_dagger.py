@@ -102,12 +102,13 @@ class _SelfMaskRecorder:
             for i, d in zip(redo, self.g.decide_ids([prompts[i] for i in redo], [allowed[i] for i in redo])):
                 masked[i] = d.action
         played = masked if self.temp == 0 else [d.action for d in self.s.decide_ids(prompts, allowed)]
+        redo_set = set(redo)
         for i, t in enumerate(turns):
             seat = t["current_player"]
             prompt = render_prompt(t["observation"], seat)
             self.out.append({"seed": zlib.crc32(prompt.encode()), "seat": seat,
                              "round": t["observation"]["round_number"], "opp": "random",
-                             "kind": "delay" if i in set(redo) else "keep", "prompt": prompt,
+                             "kind": "delay" if i in redo_set else "keep", "prompt": prompt,
                              "action": masked[i], "legal": legal[i], "behaviour": "student_masked",
                              "student_action": full[i].action, "temperature": self.temp})
         return [(a, None) for a in played]
