@@ -8,10 +8,11 @@ Qwen3.5-0.8B-Base, post-trained by SFT → DAgger → RL. The table gives own sc
 | base model | 2.8 | 1.0 | 0.7 (0%) |
 | base model, legal-move masking | 14.7 | 9.2 | 6.3 (0.2%) |
 | SFT (teacher distillation) | 60.7 | 58.7 | 48.9 (37.6%) |
-| **SFT + DAgger + RL (final, rl2)** | **66.5** | **64.3** | **52.4 (60.1%)** |
+| SFT + DAgger + RL (round 1 final, rl2) | 66.5 | 64.3 | 52.4 (60.1%) |
+| **+ RL v3, per-move MC baseline (round 2, rl3)** | **71.4** | **71.5** | **61.3 (79.6%)** |
 | teacher (depth-3 search) | 63.0 | 60.9 | 53.4 (50%) |
 
-The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0.
+The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0. Round 2's RL v3 adds +4.9 / +7.1 / +8.6 over rl2, and +6.6 / +7.5 vs the held-out g05 and minimax2 (section "Round 2, step 1").
 
 ![score panels](figures/score_panels.png)
 ![RL dev curves](figures/rl_curves.png)
