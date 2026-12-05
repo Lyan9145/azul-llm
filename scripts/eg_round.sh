@@ -8,6 +8,7 @@ D=~/data/azul-llm
 export PYTHONPATH=. PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=.venv/bin/python
 log() { echo "[$(date '+%F %T')] $*"; }
+mkdir -p $D/sft/eg${K}
 log "mix round $K from: $FILES"
 $PY scripts/eg_mix.py --out $D/sft/eg${K}/mix --dup ${DUP:-3} --keep ${KEEP:-20000} --anchor ${ANCHOR:-20000} $FILES || exit 1
 log "SFT eg${K} from $INIT"
