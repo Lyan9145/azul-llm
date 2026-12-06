@@ -267,6 +267,31 @@ Bug fixed on the way: the probe's old end-aware agent overrode `Evaluator.value`
 - Side effect: the game-ending opponents also score about 1 point more. The margin is roughly flat, and win rate vs teacher is 3.4 points lower, with a CI that only just excludes 0.
 - This fits the reward, which weights own gain 4× above the opponent's (α = 0.25). The plan's headline metric is own score, so we accept the trade.
 
+## Round 2, step 3: MC distillation v2 (2026-12-06), gate failed
+Setup (`training/sft/mc_distill.py`, `scripts/mcd_data.sh`, `scripts/mcd_train.sh`):
+- **States:** rl4 played 900 seeds each vs greedy and teacher (T = 0 and T = 1), giving 99.6k decision states. Another 20.9k states vs random are kept as anchors, labelled with rl4's own move so the game-end control is preserved.
+- **Candidates:** teacher top-6, plus rl4's move, plus up to 3 rl4 samples at T = 1 (5.6 per state on average).
+- **Rollouts:** 64 per candidate with the same bag reshuffles for every candidate, and 256 for the leaders in close calls (top two within 2 points; 51% of states).
+- **Rollout policies:** our seat is played by g05. The opponent is a generic 1-ply model (`search:depth=1,alpha=0.25`), not the real opponent.
+- **Value:** own − 0.25·opp + 2·win, the RL v3 reward in points.
+- rl4's own move was the MC best in 37% of states.
+- **Training:** 1 epoch at lr 5e-6 from rl4. Soft = weighted NLL on softmax(value / 2) over the candidates, with p ≥ 0.05. Hard = the MC argmax.
+
+Dev own score vs random / greedy / teacher / g05:
+
+| model | dev own score | held-out label agreement (decode) |
+|---|---|---|
+| rl4 | 85.2 / 72.5 / 61.6 / 70.9 | |
+| MC distill, hard labels | 86.0 / **66.5 / 49.8 / 64.7** | 0.38 (0.40 of MC-best ties) |
+| MC distill, soft targets | 85.9 / **68.8 / 53.2 / 68.3** | 0.35 |
+| control: rl4 + 50 more RL v3 iterations (`rl5_cont`, avg it40 + it50) | **89.2 / 74.1** / 61.7 / 71.1 | |
+
+- **Both labelled variants lose 3–12 points against every opponent that can end the game.** They also make opponents score less (35–47 against 40–49), so the labels teach denial at the cost of the student's own play.
+- **The labels are barely learnable:** held-out agreement stays at 0.35–0.40.
+- **Likely reason:** the values describe what is best when g05 plays out the rest of the game for us, and g05 is far weaker than the student. Moves that suit a weak continuation are not the student's best moves.
+- Soft targets lose less than hard labels, but still lose.
+- **Gate failed, so no round 2.** The GPU time went to more RL instead.
+
 ## Reproduce
 ```shell
 bash scripts/setup_ps_venv.sh                                   # venv on ps
