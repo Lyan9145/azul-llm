@@ -73,6 +73,8 @@ def main():
     ap.add_argument("--save_epochs", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--legal_list", action="store_true", help="append the legal-move block to prompts")
+    ap.add_argument("--use_weights", action="store_true",
+                    help="weight each example's loss by its record 'weight' (soft targets: one record per candidate)")
     ap.add_argument("--mem_frac", type=float, default=0.0, help="cap CUDA memory to this fraction (shared GPUs)")
     args = ap.parse_args()
 
@@ -109,6 +111,8 @@ def main():
                             lr=args.lr, betas=(0.9, 0.95), eps=1e-8, fused=True)
     pad_id = tok.pad_token_id
 
+    # weighted loss is normalised by the mean weight, so the effective step size matches unweighted SFT
+    w_norm = sum(e.weight for e in train) / len(train) if args.use_weights else 1.0
     steps_per_epoch = len(train) // args.batch_seqs
     total_steps = int(steps_per_epoch * args.epochs)
     print(f"{total_steps} optimizer steps ({steps_per_epoch}/epoch)", flush=True)
@@ -128,8 +132,13 @@ def main():
                 h = model.model(input_ids=ids, attention_mask=att).last_hidden_state
                 logits = model.lm_head(h[rows, cols]).float()
             # mean over tokens of the optimizer step: scale by tokens / expected tokens per step
-            loss_sum = F.cross_entropy(logits, tgts, reduction="sum")
-            (loss_sum / (args.batch_seqs * 5.0)).backward()
+            ce = F.cross_entropy(logits, tgts, reduction="none")
+            if args.use_weights:
+                w = torch.tensor([e.weight for e in exs], device=device)[rows] / w_norm
+                (ce * w).sum().div(args.batch_seqs * 5.0).backward()
+            else:
+                ce.sum().div(args.batch_seqs * 5.0).backward()
+            loss_sum = ce.detach().sum()
             acc_seqs += len(exs)
             acc_loss += loss_sum.item()
             acc_tok += len(tgts)

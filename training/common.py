@@ -50,7 +50,7 @@ def tokenize_records(records: list[dict], tok, table: CompletionTable, batch: in
         ids = tok(texts).input_ids
         for r, p in zip(chunk, ids):
             top = r.get("top")
-            best = [a for v, a in top if v >= top[0][0] - 1e-6] if top else None
+            best = [t[1] for t in top if t[0] >= top[0][0] - 1e-6] if top else None
             out.append(MoveExample(p, table[r["action"]], r.get("legal"), r["action"], r.get("weight", 1.0), best))
     return out
 
