@@ -10,10 +10,11 @@ Qwen3.5-0.8B-Base, post-trained by SFT → DAgger → RL. The table gives own sc
 | SFT (teacher distillation) | 60.7 | 58.7 | 48.9 (37.6%) |
 | SFT + DAgger + RL (round 1 final, rl2) | 66.5 | 64.3 | 52.4 (60.1%) |
 | + RL v3, per-move MC baseline (round 2, rl3) | 71.4 | 71.5 | 61.3 (79.6%) |
-| **+ game-end control: self-masked DAgger + RL (round 2, rl4)** | **85.8** | **72.3** | **62.2 (76.2%)** |
+| + game-end control: self-masked DAgger + RL (round 2, rl4) | 85.8 | 72.3 | 62.2 (76.2%) |
+| **+ RL continuation at lr 1e-6 (round 2, rl6b; final)** | **91.8** | **73.4** | **61.2 (76.3%)** |
 | teacher (depth-3 search) | 63.0 | 60.9 | 53.4 (50%) |
 
-The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0. Round 2's RL v3 adds +4.9 / +7.1 / +8.6 over rl2, and +6.6 / +7.5 vs the held-out g05 and minimax2 (section "Round 2, step 1"). Step 2 teaches it not to end the game early against random, which cannot end it: +14.3 vs random, with own score level or higher against every other opponent (section "Round 2, step 2").
+The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0. Round 2's RL v3 adds +4.9 / +7.1 / +8.6 over rl2, and +6.6 / +7.5 vs the held-out g05 and minimax2 (section "Round 2, step 1"). Step 2 teaches it not to end the game early against random, which cannot end it: +14.3 vs random, with own score level or higher against every other opponent (section "Round 2, step 2"). A further 110 RL iterations (rl6b) add +6.1 vs random and are flat elsewhere, though possibly about −1 vs teacher (section "Round 2, after step 3").
 
 ![score panels](figures/score_panels.png)
 ![RL dev curves](figures/rl_curves.png)
@@ -291,6 +292,34 @@ Dev own score vs random / greedy / teacher / g05:
 - **Likely reason:** the values describe what is best when g05 plays out the rest of the game for us, and g05 is far weaker than the student. Moves that suit a weak continuation are not the student's best moves.
 - Soft targets lose less than hard labels, but still lose.
 - **Gate failed, so no round 2.** The GPU time went to more RL instead.
+
+## Round 2, after step 3: RL continuation and final pick (2026-12-06/07)
+- `rl5_cont`: rl4 + 80 RL v3 iterations. `rl6_cont` (lr 2e-6) and `rl6b_lr1` (lr 1e-6): 60 more iterations each, starting from rl5 avg it40 + it50. Same settings as rl4_r35, new rollout seeds.
+- **Dev max-selection is biased.** rl5 avg it40 + it50 looked +4.0 vs random and +1.6 vs greedy on dev, but on test it was +1.8 [−0.4, +4.0] vs random and −1.7 [−2.7, −0.6] vs g05. The cause: we take the best of about 8 eval points on the same 300 dev games per opponent.
+- **New protocol step:** candidates are picked on fresh selection seeds 40000–40249 (500 games per opponent, including minimax2; `scripts/select_eval.sh`).
+- **Pre-registered rule for test:** the candidate replaces rl4 only if its own score vs random rises significantly and it shows no significant own-score drop against any of the four opponents that can end the game.
+
+Own-score difference vs rl4 [95% CI]:
+
+| candidate | set | random | greedy | teacher | g05 | minimax2 |
+|---|---|---|---|---|---|---|
+| rl5 avg it40 + it50 | selection | +4.6 [+1.4, +7.8] | +0.5 | −0.7 | −0.7 | −0.5 |
+| rl5 avg it40 + it50 | test | +1.8 [−0.4, +4.0] | +0.1 | −1.1 [−2.2, +0.1] | **−1.7 [−2.7, −0.6]** | +0.0 |
+| rl6_cont it30 | selection | +5.1 [+2.0, +8.2] | −0.0 | −1.3 | −0.2 | +0.0 |
+| rl6_cont it30 | test | +5.1 [+2.8, +7.4] | −0.3 | −0.5 | −0.4 | **−1.5 [−2.6, −0.5]** |
+| **rl6b avg it50 + it60** | selection | +6.5 [+3.2, +9.9] | +0.2 | −1.5 [−3.0, +0.1] | +0.3 | −0.4 |
+| **rl6b avg it50 + it60** | test | **+6.1 [+3.7, +8.4]** | +1.1 [−0.2, +2.2] | −1.0 [−2.0, +0.0] | −0.7 [−1.7, +0.4] | −0.1 [−1.1, +0.9] |
+
+- **rl6b passes the rule and is the final model** (`ckpt/rl6b_lr1/avg_50_60`). rl6_cont fails (minimax2).
+- **Test own score (win %)** for rl6b:
+  - random 91.8 (100);
+  - greedy 73.4 (96.5);
+  - teacher 61.2 (76.3);
+  - g05 71.3 (93.1);
+  - minimax2 56.1 (90.0).
+- **Caveat:** vs teacher, both sets point the same way (−1.0 and −1.5), so a loss of about 1 point there is probably real.
+- If a strict "no loss anywhere" model is wanted, rl4 remains the alternative.
+- The RL gains have plateaued apart from the score vs random. The low-lr run was the only one that kept improving vs random without drifting elsewhere.
 
 ## Reproduce
 ```shell
