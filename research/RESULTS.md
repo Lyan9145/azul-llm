@@ -9,10 +9,11 @@ Qwen3.5-0.8B-Base, post-trained by SFT → DAgger → RL. The table gives own sc
 | base model, legal-move masking | 14.7 | 9.2 | 6.3 (0.2%) |
 | SFT (teacher distillation) | 60.7 | 58.7 | 48.9 (37.6%) |
 | SFT + DAgger + RL (round 1 final, rl2) | 66.5 | 64.3 | 52.4 (60.1%) |
-| **+ RL v3, per-move MC baseline (round 2, rl3)** | **71.4** | **71.5** | **61.3 (79.6%)** |
+| + RL v3, per-move MC baseline (round 2, rl3) | 71.4 | 71.5 | 61.3 (79.6%) |
+| **+ game-end control: self-masked DAgger + RL (round 2, rl4)** | **85.8** | **72.3** | **62.2 (76.2%)** |
 | teacher (depth-3 search) | 63.0 | 60.9 | 53.4 (50%) |
 
-The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0. Round 2's RL v3 adds +4.9 / +7.1 / +8.6 over rl2, and +6.6 / +7.5 vs the held-out g05 and minimax2 (section "Round 2, step 1").
+The final model outscores the teacher it was distilled from against random and greedy. Head-to-head it beats the teacher in 60% of games, 52.4 to 48.3. RL accounts for +5.5 / +5.5 / +3.5 own points over DAgger, with every paired CI excluding 0. Round 2's RL v3 adds +4.9 / +7.1 / +8.6 over rl2, and +6.6 / +7.5 vs the held-out g05 and minimax2 (section "Round 2, step 1"). Step 2 teaches it not to end the game early against random, which cannot end it: +14.3 vs random, with own score level or higher against every other opponent (section "Round 2, step 2").
 
 ![score panels](figures/score_panels.png)
 ![RL dev curves](figures/rl_curves.png)
@@ -209,7 +210,7 @@ Reading:
 - **The opponents barely score more** (+0 to +2), even though the reward penalises their points less than rl2's did (α 0.25 against 0.5).
 - **It took the better baseline, not a bigger step.** With the old group baseline and otherwise identical settings, RL stayed flat. Doubling the learning rate did not help.
 
-## Round 2, step 2: game-end control vs random (2026-12-05, in progress)
+## Round 2, step 2: game-end control vs random (2026-12-05/06)
 Goal: against an opponent that cannot end the game (random), avoid completing a wall row early, so that the game runs longer and scores more. The behaviour must stay off against opponents that can end the game.
 
 **Probes** (dev seeds 20000–20149, 300 games vs random):
@@ -234,6 +235,37 @@ Bug fixed on the way: the probe's old end-aware agent overrode `Evaluator.value`
 
 - A second DAgger round adds little. egsm1c needs only 0.17 corrections per game, and masking it gives just 80.4.
 - The remaining gap to masked rl3 (83.3) is in how well it plays the longer rounds 6–7. That is left to RL: from egsm1c with RL v3 settings, random-opponent share 20% (`rl4_r20`) and 35% (`rl4_r35`).
+
+**RL phase** (100 iterations each from egsm1c, RL v3 settings; dev own score vs random / greedy / teacher / g05):
+
+| iteration | rl4_r20 (20% random) | rl4_r35 (35% random) |
+|---|---|---|
+| 0 (egsm1c) | 78.3 / 71.3 / 60.7 / 70.5 | same |
+| 30 | 82.3 / 73.6 / 62.0 / 70.4 | 81.3 / 70.3 / 62.4 / 69.2 |
+| 60 | 81.1 / 71.8 / 59.5 / 69.7 | **86.5** / 72.2 / 61.4 / 72.8 |
+| 80 | 78.0 / 71.8 / 59.8 / 71.5 | 83.6 / 70.9 / 63.0 / 71.7 |
+| 100 | 80.0 / 72.8 / 60.4 / 71.5 | 83.8 / 72.4 / 60.4 / 71.0 |
+
+- The 20% share is not enough: vs random it drifts between 76 and 82. At 35% the score vs random holds at 83–86 from iteration 60.
+- Weight averages of rl4_r35 dev-best checkpoints:
+  - it60 + it100 scores 85.2 / 72.5 / 61.6 / 70.9;
+  - it40 + it60 + it100 scores 81.5 / 72.2 / 62.1 / 71.6.
+- **Final rl4 = `ckpt/rl4_r35/avg_60_100`.**
+
+**Test** (seeds 10000–10499, 1000 games per opponent), rl4 vs rl3:
+
+| opponent | rl3 own (opp, win %) | rl4 own (opp, win %) | paired own diff [95% CI] | paired opp diff | win diff (pts) |
+|---|---|---|---|---|---|
+| random | 71.4 (0.9, 100) | **85.8** (2.0, 100) | **+14.3 [+12.5, +16.2]** | +1.1 | 0 |
+| greedy | 71.5 (39.2, 96.2) | 72.3 (40.0, 94.9) | +0.8 [−0.4, +2.0] | +0.9 | −1.3 [−3.1, +0.5] |
+| teacher | 61.3 (48.1, 79.6) | 62.2 (49.3, 76.2) | +0.9 [−0.1, +1.9] | +1.3 | −3.4 [−6.6, −0.1] |
+| g05 (held out) | 70.2 (42.4, 94.0) | 72.0 (44.1, 93.5) | +1.8 [+0.7, +2.8] | +1.7 | −0.4 [−2.4, +1.5] |
+| minimax2 (held out) | 54.7 (29.7, 92.8) | 56.2 (31.0, 92.4) | +1.5 [+0.4, +2.6] | +1.3 | −0.4 [−2.6, +1.8] |
+
+- Games vs random last 6.43 rounds (rl3: 5.04). Against the four opponents that can end the game, length is unchanged at 5.00–5.01 rounds, so the delay is conditional, as intended.
+- The step-2 guard holds: own score shows no loss against any opponent.
+- Side effect: the game-ending opponents also score about 1 point more. The margin is roughly flat, and win rate vs teacher is 3.4 points lower, with a CI that only just excludes 0.
+- This fits the reward, which weights own gain 4× above the opponent's (α = 0.25). The plan's headline metric is own score, so we accept the trade.
 
 ## Reproduce
 ```shell
