@@ -335,5 +335,6 @@ bash scripts/stage_rl2.sh <rl1 pid> "YYYY-mm-dd HH:MM"           # rl2 continuat
 bash scripts/run_ablation_legal.sh <gpu>                         # legal-move-list SFT ablation
 python -m evaluation.compare --a <eval dir A> --b <eval dir B> --mode raw   # paired deltas
 python -m evaluation.plots --summaries <eval dirs>/summary.jsonl --rl_logs ckpt/rl1/log.jsonl ckpt/rl2/log.jsonl \
-    --out research/figures
+    --rl_round2 "rl3=ckpt/rl3a_mc/log.jsonl" "rl4=ckpt/rl4_r35/log.jsonl" "rl5=ckpt/rl5_cont/log.jsonl:50" \
+                "rl6b=ckpt/rl6b_lr1/log.jsonl" --out research/figures
 ```
