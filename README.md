@@ -1,21 +1,90 @@
 # Azul LLM
 
-小组用监督微调（SFT）和强化学习（RL）训练 Qwen 玩双人 Azul。第一版采用标准彩墙和 5 个工厂。示范玩家、Qwen 和评测对手通过同一个环境落子、计分。
+Post-training **Qwen3.5-0.8B-Base** to play two-player [Azul](https://en.wikipedia.org/wiki/Azul_(board_game)) (standard coloured wall, 5 factories) with supervised fine-tuning, DAgger and reinforcement learning. The demonstration player, the LLM and all evaluation opponents move and score through the same environment.
 
-## 从哪里开始
+## Final result
 
-用浏览器打开本地棋桌，即可逐手查看当前对局、自动播放或跳到指定轮次。页面和棋谱位于同一目录，可离线使用。[打开双人棋桌](visualizer/index.html)
+The final model is `rl6b` (`ckpt/rl6b_lr1/avg_50_60`, the weight average of RL checkpoints 50 and 60). The pipeline was SFT, then DAgger, then RL v3 with a Monte Carlo baseline, then game-end control, then RL continuation.
 
-负责策略或训练的同学可以在环境包的 README 中查看公开局面、合法动作编号和终局结果的格式。[azul-env 接入说明](packages/azul-env/README.md)
+Own score per game on held-out **test seeds 10000–10499**. Each seed is played twice with seats swapped, so every cell is 1000 games. Decoding is raw (free generation, T = 0, no legal-move masking).
 
-## 小组分工
+| Model | vs random | vs greedy | vs teacher (win %) | vs g05 (held out) | vs minimax2 (held out) |
+|---|---|---|---|---|---|
+| Base model, zero-shot | 2.8 | 1.0 | 0.7 (0%) | | |
+| Base model, decoding masked to legal moves | 14.7 | 9.2 | 6.3 (0.2%) | | |
+| SFT (teacher distillation) | 60.7 | 58.7 | 48.9 (37.6%) | | |
+| SFT + DAgger + RL (round 1, `rl2`) | 66.5 | 64.3 | 52.4 (60.1%) | 63.6 | 47.2 |
+| + RL v3 with a per-move MC baseline (`rl3`) | 71.4 | 71.5 | 61.3 (79.6%) | 70.2 | 54.7 |
+| + game-end control vs random (`rl4`) | 85.8 | 72.3 | 62.2 (76.2%) | 72.0 | 56.2 |
+| **+ RL continuation at lr 1e-6 (`rl6b`, final)** | **91.8** | **73.4** | **61.2 (76.3%)** | **71.3** | **56.1** |
+| Teacher (depth-3 search) | 63.0 | 60.9 | 53.4 (50%) | | |
 
-- `packages/azul-env/` 负责规则、玩家可见的局面、合法动作和对局结果，包内的 `examples/` 和 `tests/` 用来验收环境。
-- `agents/` 放玩家策略与模型适配器。玩家接收当前局面和候选动作，选出一个动作编号。
-- `training/sft/` 把示范玩家的逐手记录整理成训练样本，负责 Qwen 的监督微调。
-- `training/rl/` 驱动策略与环境对局，按玩家归属计算训练奖励并更新模型。
-- `evaluation/` 使用固定种子和对手，交换双方座位，统计胜平负及非法输出。
-- `data/` 存放示范轨迹和评测记录。
-- `visualizer/` 展示环境产生的逐手快照。安装环境包后，在本目录运行 `python visualizer/export_replays.py --seed 42` 可生成随机对局。复盘已有对局时，用 `--seed` 传入发牌种子，在 `--actions` 后按顺序传入双方实际执行的动作编号。导出后刷新棋桌即可查看。
+Win rate of the final model: 100% vs random, 96.5% vs greedy, 76.3% vs teacher, 93.1% vs g05 and 90.0% vs minimax2.
 
-首次整局联调可运行双随机玩家示例。它打印轮数、手数和双方最终比分，再用发牌种子和动作记录回放核对终局。[可运行示例](packages/azul-env/examples/random_game.py)
+The main findings:
+- **The base model cannot play.** It writes an illegal move 90–100% of the time. Even when its output is forced to be legal, it scores only 8–15 points.
+- **SFT does most of the work.** Distilling a depth-3 search teacher gives +58 points vs greedy. After SFT the model writes illegal moves in only 0.03% of decisions.
+- **RL takes the student past its teacher.** The final model outscores the teacher against every common opponent. Head-to-head it scores 61.2 points and wins 76% of games. The teacher scores 53.4 against itself.
+- **The gains generalise.** The opponents g05 and minimax2 were never used in training. Against them, round 2 added +7.7 and +8.9 own points over `rl2`, about as much as against the training opponents.
+- **A better RL baseline mattered more than a larger step.** Using the mean of classical rollouts from each state as the baseline gave +5–9 points against all opponents. The old group-mean baseline stayed flat with the same settings, and doubling the learning rate did not help.
+- **Game-end control is conditional.** Against random, which never ends the game, the model learned not to complete a wall row early. Games against random now last 6.4 rounds instead of 5.0. That was worth +14.3 points in `rl4`, and +20.4 over `rl3` by the final model. Games against opponents that can end the game still last 5.0 rounds, and own score there did not drop.
+- **Caveats:**
+  - Compared with `rl4`, `rl6b` is +6.1 [+3.7, +8.4] vs random and flat elsewhere. It is probably about 1 point worse vs the teacher (−1.0 [−2.0, +0.0]). If a strict "no loss anywhere" model is needed, `rl4` is the alternative.
+  - MC-label distillation (round 2, step 3) failed its gate and is not part of the final model.
+
+![score panels](research/figures/score_panels.png)
+![RL dev curves](research/figures/rl_curves.png)
+
+The full results log is [research/RESULTS.md](research/RESULTS.md). It has every intermediate model, paired differences with 95% bootstrap CIs, the training curves, the legal-move-list ablation and the failed experiments. The plans are [research/PLAN.md](research/PLAN.md) (round 1) and [research/PLAN2.md](research/PLAN2.md) (round 2).
+
+## Evaluation protocol
+
+- **Seeds:**
+  - test seeds 10000–10499, used for headline numbers only;
+  - dev seeds 20000–20149, used during training;
+  - fresh selection seeds 40000–40249, used to pick between final candidates without dev max-selection bias;
+  - calibration seeds 30000–30099.
+- **Seats:** every seed is played with both seat assignments.
+- **Statistics:** 95% bootstrap CIs resample seeds. Model comparisons use paired differences on the same deals (`evaluation/compare.py`).
+- **Headline metric:** own score, because the project prioritised points. Win rate and opponent score are reported too.
+- **Opponents:** `random`, `greedy` (1-ply), `teacher` (depth-3 paranoid in-round search) and the held-out `g05` and `minimax2`. All are in `agents/classical.py`.
+
+## Method summary
+
+1. **Interface.** The model reads a perspective-normalised text board of 257–319 tokens and writes one move string such as `F3 yellow 2`. There is no chain-of-thought and no legal-move list.
+2. **SFT.** 333k teacher positions from 6000 games, trained for 1.5 epochs at lr 2e-5.
+3. **DAgger.** One round of teacher labels on positions the student visited.
+4. **RL** (`training/rl/train_rl.py`):
+   - PPO-clip on a length-normalised sequence ratio, with KL to a reference policy;
+   - only fixed opponents, never live self-play, so the own-score term cannot be inflated by collusion;
+   - the round-2 reward is `[Δown − 0.25·Δopp]/20` plus a small win bonus, paid as round-level reward-to-go;
+   - the round-2 baseline is the mean return of 8 classical rollouts from each decision state (`training/rl/mc_value.py`), computed on CPU while the GPU plays.
+5. **Game-end control.** A self-masked DAgger round with contrast anchors (`training/sft/endgame_dagger.py`), then RL with a 35% share of random opponents.
+6. **Engineering:**
+   - a fast pure-Python simulator, cross-checked move by move against the environment;
+   - lockstep batched games;
+   - a flash-linear-attention conv patch;
+   - the LM head computed only at move positions;
+   - left-padding correctness checked in fp32.
+
+## Repository layout
+
+- `packages/azul-env/` holds the rules, the observable state, legal actions and game results. Its `examples/` and `tests/` validate the environment. It is adapted from MIT-licensed code; see `LICENSE.upstream`.
+- `agents/` holds the classical agents (`classical.py`), the fast simulator (`sim.py`) and the LLM adapter with raw and constrained decoding (`llm.py`).
+- `training/sft/` covers SFT data generation, SFT training, DAgger, end-game DAgger and MC distillation.
+- `training/rl/` covers RL training and the MC value baseline.
+- `evaluation/` covers the arena, the LLM evaluation, paired comparison, plots and replay export.
+- `research/` holds the plans, the results log, the figures and the headroom probes.
+- `scripts/` holds launchers for each stage, plus checkpoint averaging and selection evals.
+- `visualizer/` is an offline HTML board for stepping through games. Open `visualizer/index.html`. Generate replays with `python visualizer/export_replays.py --seed 42`. To replay a given game, pass its deal seed with `--seed` and the moves with `--actions`.
+
+## Quick start
+
+```shell
+python -m pip install -e ./packages/azul-env
+python packages/azul-env/examples/random_game.py                 # one random-vs-random game
+python -m unittest discover -s tests -t .                        # simulator/env + text tests
+python -m evaluation.arena --a "random;greedy;minimax2;teacher" --b "random;greedy;teacher" --seeds 10000:10500
+```
+
+The training and evaluation commands for each stage are in the "Reproduce" section of [research/RESULTS.md](research/RESULTS.md). Model weights and checkpoints are not included in this repository. Training needs a GPU, transformers ≥ 5.15 and `flash-linear-attention` (see `scripts/setup_ps_venv.sh`).
