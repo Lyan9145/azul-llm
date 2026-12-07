@@ -4,7 +4,9 @@ Post-training **Qwen3.5-0.8B-Base** to play two-player [Azul](https://en.wikiped
 
 ## Final result
 
-The final model is `rl6b` (`ckpt/rl6b_lr1/avg_50_60`, the weight average of RL checkpoints 50 and 60). The pipeline was SFT, then DAgger, then RL v3 with a Monte Carlo baseline, then game-end control, then RL continuation.
+The final model is `rl6b` (`ckpt/rl6b_lr1/avg_50_60`, the weight average of RL checkpoints 50 and 60).
+
+**Model weights:** [Lyan233/Qwen3.5-0.8B-Azul](https://modelscope.cn/models/Lyan233/Qwen3.5-0.8B-Azul) on ModelScope (bf16, Apache-2.0). The model card gives the prompt format and a usage example. The pipeline was SFT, then DAgger, then RL v3 with a Monte Carlo baseline, then game-end control, then RL continuation.
 
 Own score per game on held-out **test seeds 10000–10499**. Each seed is played twice with seats swapped, so every cell is 1000 games. Decoding is raw (free generation, T = 0, no legal-move masking).
 
@@ -87,4 +89,4 @@ python -m unittest discover -s tests -t .                        # simulator/env
 python -m evaluation.arena --a "random;greedy;minimax2;teacher" --b "random;greedy;teacher" --seeds 10000:10500
 ```
 
-The training and evaluation commands for each stage are in the "Reproduce" section of [research/RESULTS.md](research/RESULTS.md). Model weights and checkpoints are not included in this repository. Training needs a GPU, transformers ≥ 5.15 and `flash-linear-attention` (see `scripts/setup_ps_venv.sh`).
+The training and evaluation commands for each stage are in the "Reproduce" section of [research/RESULTS.md](research/RESULTS.md). The model weights are not in this repository; download them from [ModelScope](https://modelscope.cn/models/Lyan233/Qwen3.5-0.8B-Azul). Training needs a GPU, transformers ≥ 5.15 and `flash-linear-attention` (see `scripts/setup_ps_venv.sh`).
