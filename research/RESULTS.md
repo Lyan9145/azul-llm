@@ -322,8 +322,64 @@ Own-score difference vs rl4 [95% CI]:
 - The RL gains have plateaued apart from the score vs random. The low-lr run was the only one that kept improving vs random without drifting elsewhere.
 
 ## Reproduce
+
+### 1. Environment setup (portable)
+
+Create a virtual environment anywhere with `scripts/setup_venv.sh` (set `TORCH_INDEX_URL`, e.g. `https://download.pytorch.org/whl/cu124`, if your CUDA driver needs a specific PyTorch wheel index):
+
 ```shell
-bash scripts/setup_ps_venv.sh                                   # venv on ps
+bash scripts/setup_venv.sh
+source .venv/bin/activate
+```
+
+Or install manually into any existing Python ≥ 3.10 environment:
+
+```shell
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install torch "transformers>=5.15" "flash-linear-attention>=0.4.2" \
+    safetensors tokenizers huggingface_hub einops accelerate tqdm \
+    "numpy>=1.24" matplotlib setuptools packaging pyyaml
+python -m pip install -e ./packages/azul-env --no-deps
+```
+
+### 2. Table IV: inference ablation on the final model
+
+Table IV is an **inference-time** ablation of the same final model (`Lyan233/Qwen3.5-0.8B-Azul`, trained without a legal-move list), varying `--legal_list` (off vs on) and decoding (`raw` vs `constrained`) on seeds `10500:10510` (10 seeds × 2 seat assignments = 20 games per row) against `teacher` at `T = 0`, prefix `none`. (By contrast, `scripts/run_ablation_legal.sh` below runs the **SFT training** ablation.)
+
+```shell
+# Download the final model weights (or: git lfs clone https://www.modelscope.cn/Lyan233/Qwen3.5-0.8B-Azul.git models/Qwen3.5-0.8B-Azul)
+python -m pip install modelscope
+modelscope download --model Lyan233/Qwen3.5-0.8B-Azul --local_dir models/Qwen3.5-0.8B-Azul
+
+# Without --legal_list (raw and constrained)
+python -m evaluation.eval_llm \
+    --model models/Qwen3.5-0.8B-Azul --name rl6b \
+    --modes raw,constrained --prefix none --opponents teacher \
+    --seeds 10500:10510 --temperature 0 --out eval_out/table4/no_list
+
+# With --legal_list (raw and constrained)
+python -m evaluation.eval_llm \
+    --model models/Qwen3.5-0.8B-Azul --name rl6b \
+    --modes raw,constrained --prefix none --opponents teacher \
+    --seeds 10500:10510 --temperature 0 --legal_list --out eval_out/table4/legal_list
+
+# Generate the 4-row Table IV directly from the two-seat game records (games_*_teacher.jsonl)
+python -m evaluation.table4 \
+    --no_list eval_out/table4/no_list \
+    --legal_list eval_out/table4/legal_list \
+    --opponent teacher
+```
+
+Or run the evaluation + table generation together:
+
+```shell
+bash scripts/reproduce_table4.sh models/Qwen3.5-0.8B-Azul eval_out/table4
+```
+
+### 3. Full training & evaluation pipeline
+
+```shell
 python -m unittest discover -s tests -t .                        # sim/env + text tests
 python -m evaluation.arena --a "random;greedy;minimax2;teacher" --b "random;greedy;teacher" --seeds 10000:10500
 python -m evaluation.eval_llm --model base_model --name base --prefix none --seeds 10000:10500 --out <dir>
@@ -332,7 +388,7 @@ python -m training.sft.train_sft --model base_model --train train.jsonl.gz --val
     --epochs 1.5 --lr 2e-5 --grad_ckpt --save_epochs
 bash scripts/pipeline_after_sft.sh                               # DAgger -> evals -> RL (rl1)
 bash scripts/stage_rl2.sh <rl1 pid> "YYYY-mm-dd HH:MM"           # rl2 continuation + test eval of its best
-bash scripts/run_ablation_legal.sh <gpu>                         # legal-move-list SFT ablation
+bash scripts/run_ablation_legal.sh <gpu>                         # legal-move-list SFT training ablation
 python -m evaluation.compare --a <eval dir A> --b <eval dir B> --mode raw   # paired deltas
 python -m evaluation.plots --summaries <eval dirs>/summary.jsonl --rl_logs ckpt/rl1/log.jsonl ckpt/rl2/log.jsonl \
     --rl_round2 "rl3=ckpt/rl3a_mc/log.jsonl" "rl4=ckpt/rl4_r35/log.jsonl" "rl5=ckpt/rl5_cont/log.jsonl:50" \

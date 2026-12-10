@@ -89,4 +89,37 @@ python -m unittest discover -s tests -t .                        # simulator/env
 python -m evaluation.arena --a "random;greedy;minimax2;teacher" --b "random;greedy;teacher" --seeds 10000:10500
 ```
 
-The training and evaluation commands for each stage are in the "Reproduce" section of [research/RESULTS.md](research/RESULTS.md). The model weights are not in this repository; download them from [ModelScope](https://modelscope.cn/models/Lyan233/Qwen3.5-0.8B-Azul). Training needs a GPU, transformers ≥ 5.15 and `flash-linear-attention` (see `scripts/setup_ps_venv.sh`).
+The training and evaluation commands for each stage are in the "Reproduce" section of [research/RESULTS.md](research/RESULTS.md). The model weights are not in this repository; download them from [ModelScope](https://modelscope.cn/models/Lyan233/Qwen3.5-0.8B-Azul). Training and LLM evaluation need a CUDA GPU, `transformers>=5.15` and `flash-linear-attention>=0.4.2` (see `scripts/setup_venv.sh`).
+
+### Reproducing Table IV (inference ablation)
+
+Table IV evaluates the **same** final checkpoint (`Lyan233/Qwen3.5-0.8B-Azul`, trained without a legal-move list) at inference time across all four combinations of `--legal_list` (off / on) and decoding (`raw` / `constrained`) on seeds `10500:10510` (both seats per seed, 20 games per row) against `teacher` at `T = 0`, prefix `none`. (This is an inference-time ablation, distinct from `scripts/run_ablation_legal.sh`, which retrains SFT with `--legal_list`.)
+
+```shell
+# 1. Generic environment setup (works from any clone path; or install manually with pip)
+bash scripts/setup_venv.sh
+source .venv/bin/activate
+
+# 2. Download the final model weights from ModelScope
+pip install modelscope
+modelscope download --model Lyan233/Qwen3.5-0.8B-Azul --local_dir models/Qwen3.5-0.8B-Azul
+
+# 3. Run the 2x2 inference ablation (without / with --legal_list; raw & constrained)
+python -m evaluation.eval_llm \
+    --model models/Qwen3.5-0.8B-Azul --name rl6b \
+    --modes raw,constrained --prefix none --opponents teacher \
+    --seeds 10500:10510 --temperature 0 --out eval_out/table4/no_list
+
+python -m evaluation.eval_llm \
+    --model models/Qwen3.5-0.8B-Azul --name rl6b \
+    --modes raw,constrained --prefix none --opponents teacher \
+    --seeds 10500:10510 --temperature 0 --legal_list --out eval_out/table4/legal_list
+
+# 4. Aggregate the two-seat game records into the 4-row Table IV
+python -m evaluation.table4 \
+    --no_list eval_out/table4/no_list \
+    --legal_list eval_out/table4/legal_list \
+    --opponent teacher
+```
+
+Steps 3–4 can also be run in one command via `bash scripts/reproduce_table4.sh models/Qwen3.5-0.8B-Azul eval_out/table4`.
